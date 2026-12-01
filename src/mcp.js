@@ -6,16 +6,20 @@ import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, applyTask, discardTask, MAX_WAIT_SECONDS } from './tasks.js';
 import { statusReport } from './status.js';
+import { getChoice, setChoice, formatOptions, describeChoice } from './models.js';
 
 const VERSION = '0.2.0';
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 export const askTool = (peer) => `ask_${peer}`;
+export const modelsTool = (peer) => `${peer}_models`;
+export const setModelTool = (peer) => `set_${peer}_model`;
 
 function instructions(me) {
   const peer = otherAgent(me);
   return `cxag connects you (${pretty[me]}) with ${pretty[peer]}, another coding agent on this machine.
 - ${askTool(peer)}: whenever the user mentions ${pretty[peer]} ("let ${pretty[peer]} ...", "ask ${pretty[peer]}", "让 ${pretty[peer]}…", "交给 ${pretty[peer]}"), hand it the task with this tool. It works in the background in the folder you give, read-only unless you pass allow_edits. Returns a task_id at once; then call task_wait for the result. Do not drive ${pretty[peer]}'s CLI or app yourself.
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
+- Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
 - task_wait / task_list / task_cancel: follow tasks you handed over.
 - send_message / read_inbox: short notes between the two agents, no task attached.
@@ -67,11 +71,24 @@ export function buildServer(me) {
       allow_edits: allowEdits(peer),
       isolate: z.boolean().optional().describe(`Work in a separate git worktree of cwd (implies allow_edits): the project is not touched until you review the diff and call task_apply. Use for "${pretty[peer]} writes, you review" loops. cwd must be inside a git repository with at least one commit.`),
       title: z.string().optional().describe('Short title for the task list.'),
-      model: z.string().optional().describe(peer === 'codex' ? 'Codex model id; omit for the default.' : 'Antigravity model (see `agy models`); omit for the default.'),
+      model: z.string().optional().describe(`Only for a one-off override; normally omit it and the user's chosen ${pretty[peer]} model is used (see ${modelsTool(peer)}).`),
+      effort: z.string().optional().describe(`One-off thinking level override; normally omit it.`),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe('Wait this long for the result before returning (default 0).'),
     },
   }, safe(async (a, extra) => {
-    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model });
+    if (!getChoice(peer)) {
+      if (!a.model && !a.effort) {
+        return text([
+          `NOT STARTED. This is the first task for ${pretty[peer]}, so the user picks its model and thinking level first.`,
+          `Show the user the options below (in their language), ask which model and thinking level to use (or "default"),`,
+          `save it with ${setModelTool(peer)}, then call ${askTool(peer)} again with the same task.`,
+          '',
+          formatOptions(peer),
+        ].join('\n'));
+      }
+      setChoice(peer, { model: a.model, effort: a.effort }); // the first explicit choice becomes the default
+    }
+    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model, effort: a.effort });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));
@@ -96,12 +113,33 @@ export function buildServer(me) {
       task_id: z.string().describe('The earlier task to continue.'),
       prompt: z.string(),
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
+      model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
+      effort: z.string().optional().describe('One-off thinking level override.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
   }, safe(async (a, extra) => {
-    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits });
+    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
+  }));
+
+  server.registerTool(modelsTool(peer), {
+    title: `List ${pretty[peer]}'s models`,
+    description: `Show the models and thinking levels ${pretty[peer]} can use, and which one the user chose. Use it when the user asks what is available or wants to switch.`,
+    inputSchema: {},
+    annotations: readOnly,
+  }, safe(async () => text(formatOptions(peer))));
+
+  server.registerTool(setModelTool(peer), {
+    title: `Choose ${pretty[peer]}'s model`,
+    description: `Save the model and thinking level the user chose for ${pretty[peer]}; all later tasks (and follow-ups) use it. Call it when the user picks or switches ("换成 …", "思考等级调高/调低"). model "default" = ${pretty[peer]}'s own default.`,
+    inputSchema: {
+      model: z.string().describe(`Model id from ${modelsTool(peer)}, or "default".`),
+      effort: z.string().optional().describe('Thinking level, e.g. low, medium, high, xhigh, max; omit or "default" for the model\'s default.'),
+    },
+  }, safe(async (a) => {
+    setChoice(peer, { model: a.model, effort: a.effort });
+    return text(`Saved. ${pretty[peer]} will now use: ${describeChoice(peer)}.`);
   }));
 
   server.registerTool('task_apply', {

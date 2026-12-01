@@ -7,10 +7,16 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex-cli 0.0.0-fake'); process.exit(0); }
 if (args[0] === 'debug' && args[1] === 'models') {
-  console.log(JSON.stringify({ models: [{ slug: 'hidden-model', visibility: 'hide' }, { slug: 'cli-model', visibility: 'list' }, { slug: 'gpt-other', visibility: 'list' }] }));
+  const lv = (...e) => e.map((effort) => ({ effort, description: effort }));
+  console.log(JSON.stringify({ models: [
+    { slug: 'hidden-model', visibility: 'hide' },
+    { slug: 'cli-model', display_name: 'CLI Model', description: 'Fast model.', visibility: 'list', supported_reasoning_levels: lv('low', 'medium', 'high'), default_reasoning_level: 'low' },
+    { slug: 'gpt-other', display_name: 'GPT Other', description: 'Deep model.', visibility: 'list', supported_reasoning_levels: lv('low', 'medium', 'high', 'xhigh'), default_reasoning_level: 'medium' },
+  ] }));
   process.exit(0);
 }
 const model = args.includes('-m') ? args[args.indexOf('-m') + 1] : 'default';
+const effort = (args.find((a) => a.startsWith('model_reasoning_effort=')) || '=default').split('=')[1].replace(/"/g, '');
 
 const out = args[args.indexOf('-o') + 1];
 const resume = args[1] === 'resume' ? args[2] : null;
@@ -38,7 +44,7 @@ process.stdin.on('end', async () => {
     }
   }
   const summary = [
-    `FAKE RESULT resume=${resume || 'no'} model=${model} sandbox=${sandbox} noLoop=${noLoop} cwd=${process.cwd()}`,
+    `FAKE RESULT resume=${resume || 'no'} model=${model} effort=${effort} sandbox=${sandbox} noLoop=${noLoop} cwd=${process.cwd()}`,
     `PROMPT<<${input}>>`,
   ].join('\n');
   fs.writeFileSync(out, summary);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
-import { codexCatalog } from './codex.js';
+import { getChoice, validate } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
@@ -31,12 +31,11 @@ export async function delegate(opts) {
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
   if (to === 'antigravity' && !agyInstalled()) throw new Error(notInstalledMessage());
-  if (to === 'codex' && opts.model) {
-    const catalog = codexCatalog();
-    if (catalog?.length && !catalog.includes(opts.model)) {
-      throw new Error(`Codex model "${opts.model}" is not available to the Codex CLI with this login (the desktop app may offer more). Available: ${catalog.join(', ')}. Ask the user which to use, or omit model for the default.`);
-    }
-  }
+  // An explicit model/effort wins; otherwise use what the user chose for this side.
+  const choice = getChoice(to);
+  const model = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : choice?.model);
+  const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
+  validate(to, { model, effort });
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
     throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open cxag tasks. Wait for one to finish (task_list) or cancel one.`);
@@ -51,7 +50,8 @@ export async function delegate(opts) {
     options: {
       allow_edits: Boolean(opts.allow_edits || isolated), // isolated work is safe to edit
       ...(isolated ? { isolate: true } : {}),
-      ...(opts.model ? { model: opts.model } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
     },
     parentId: opts.parent_id || null,
@@ -69,7 +69,7 @@ export async function delegate(opts) {
 }
 
 /** Continue the same Codex thread / Antigravity conversation as an earlier task. */
-export async function followUp({ from, taskId, prompt, allow_edits }) {
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -84,8 +84,9 @@ export async function followUp({ from, taskId, prompt, allow_edits }) {
     cwd: prev.cwd,
     title: `Follow-up: ${prev.title}`.slice(0, 80),
     allow_edits: allow_edits ?? prev.options.allow_edits,
-    // Keep the model the earlier run actually used (it may have been a CLI fallback).
-    model: prev.options.model || (prev.meta.model && prev.meta.model !== 'default' ? prev.meta.model : undefined),
+    // Follow-ups use the user's current choice (so "switch to X" applies mid-discussion) unless told otherwise.
+    model,
+    effort,
     session_id: open.external_id,
     parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
@@ -164,7 +165,7 @@ export function describe(task, { full = true } = {}) {
   const wt = task.meta.worktree;
   if (wt) lines.push(`Worktree: ${wt.path} (${wt.closed || 'changes not applied yet: task_apply / task_followup / task_discard'})`);
   if (task.external_id) lines.push(`${task.to_agent === 'codex' ? 'Codex thread' : 'Antigravity conversation'}: ${task.external_id}`);
-  if (task.meta.model || task.options.model) lines.push(`Model: ${task.options.model || task.meta.model}`);
+  if (task.meta.model || task.options.model) lines.push(`Model: ${task.options.model || task.meta.model}${task.options.effort ? `, thinking ${task.options.effort}` : ''}`);
   if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
   lines.push(`Created: ${task.created_at}${task.finished_at ? `  Finished: ${task.finished_at}` : ''}`);
   if (!TERMINAL.has(task.status) && task.meta.steps) lines.push(`Progress: ${task.meta.steps} steps so far`);

@@ -52,7 +52,9 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   "let Codex…"), use the \`ask_codex\` tool with the project folder as \`cwd\`, then \`task_wait\` for the result.
   Do not run the \`codex\` command-line tool yourself: it may be an outdated version, and its result is not tracked.
 - Codex works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
-  If the user names a Codex model, pass it as \`model\`.
+- Models: the first \`ask_codex\` lists Codex's models and thinking levels instead of starting. Show them to the
+  user, let the user choose, save it with \`set_codex_model\`, then ask again. When the user wants another model or
+  thinking level later ("换成 gpt-6.2-sol", "思考等级调高"), call \`set_codex_model\`; \`codex_models\` lists them.
 - To discuss or challenge Codex's answer, use \`task_followup\` on the finished task: it continues the same
   Codex session, so Codex keeps its context. Report the outcome of the discussion to the user.
 - "Codex writes, you review" (让 Codex 写/改，你来审查): call \`ask_codex\` with \`isolate: true\`. Codex works in a
@@ -73,6 +75,9 @@ The user does not need to say "cxag".
   "let Antigravity…"), use the \`ask_antigravity\` tool with the project folder as \`cwd\`, then \`task_wait\` for
   the result. Do not run the \`agy\` CLI or drive the Antigravity app yourself.
 - Antigravity works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
+- Models: the first \`ask_antigravity\` lists Antigravity's models and thinking levels instead of starting. Show them
+  to the user, let the user choose, save it with \`set_antigravity_model\`, then ask again. When the user wants another
+  model or thinking level later, call \`set_antigravity_model\`; \`antigravity_models\` lists them.
 - To discuss or challenge Antigravity's answer, use \`task_followup\` on the finished task: it continues the same
   Antigravity conversation. Report the outcome of the discussion to the user.
 - "Antigravity writes, you review" (让 Antigravity 写/改，你来审查): call \`ask_antigravity\` with \`isolate: true\`.

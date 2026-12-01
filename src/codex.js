@@ -1,8 +1,8 @@
 // Codex side: run a task with the official `codex exec` CLI in a background runner.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { paths, ensureDir, codexBin } from './paths.js';
+import { codexBin } from './paths.js';
+import { codexCatalog } from './models.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
@@ -21,25 +21,6 @@ function frame(task) {
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
   ].join('\n');
-}
-
-const CATALOG_TTL_MS = 6 * 3600 * 1000;
-
-/** Models this Codex login may use from the CLI (`codex debug models`), cached for a few hours. */
-export function codexCatalog(bin = codexBin()) {
-  const cacheFile = path.join(paths.cxagHome, 'codex-models.json');
-  try {
-    const c = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
-    if (c.bin === bin && Date.now() - c.at < CATALOG_TTL_MS) return c.models;
-  } catch { /* no cache yet */ }
-  try {
-    const out = execFileSync(bin, ['debug', 'models'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024 });
-    const d = JSON.parse(out);
-    const models = (Array.isArray(d) ? d : d.models || []).filter((m) => m.visibility === 'list').map((m) => m.slug).filter(Boolean);
-    ensureDir(paths.cxagHome);
-    fs.writeFileSync(cacheFile, JSON.stringify({ bin, at: Date.now(), models }));
-    return models;
-  } catch { return null; }
 }
 
 /**
@@ -62,6 +43,7 @@ export function buildCodexArgs(task, lastFile, model = task.options?.model) {
   const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
   const common = ['--json', '--skip-git-repo-check', '-o', lastFile];
   if (model) common.push('-m', model);
+  if (opts.effort) common.push('-c', `model_reasoning_effort="${opts.effort}"`);
   // A delegated Codex run must not hand work back through the bridge. Only override
   // when the entry exists; a bare override would be an invalid server entry.
   const cfg = readCodexConfig();

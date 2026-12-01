@@ -9,7 +9,7 @@ Bridge (Antigravity gets ask_codex, Codex gets ask_antigravity, plus task_wait, 
   cxag status                                        Check both sides
 
 Delegate from the terminal
-  cxag delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] "prompt"
+  cxag delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "prompt"
                                                      Read-only unless --allow-edits; --isolate works in a git worktree
   cxag tasks [--limit N]                             Recent tasks
   cxag task <id> [--wait SECS]                       Show (or wait for) one task
@@ -17,6 +17,10 @@ Delegate from the terminal
   cxag apply <id>                                    Bring an isolated task's changes into the project
   cxag discard <id>                                  Drop an isolated task's changes
   cxag cancel <id>
+
+Models (each side remembers the model and thinking level the user chose)
+  cxag models --for codex|antigravity                List models and thinking levels, and the current choice
+  cxag model --for codex|antigravity <model|default> [--effort E]   Choose them
 
 Mailbox
   cxag send --to codex|antigravity "message"
@@ -130,12 +134,12 @@ export async function main(argv) {
     case 'delegate': {
       const { values, positionals } = opt({
         to: { type: 'string' }, cwd: { type: 'string' }, wait: { type: 'string' },
-        'allow-edits': { type: 'boolean' }, isolate: { type: 'boolean' }, model: { type: 'string' }, title: { type: 'string' },
+        'allow-edits': { type: 'boolean' }, isolate: { type: 'boolean' }, model: { type: 'string' }, effort: { type: 'string' }, title: { type: 'string' },
       });
       const prompt = positionals.join(' ');
       if (!prompt) die('Give the task as the last argument.');
       const { delegate, waitFor, describe } = await import('./tasks.js');
-      let task = await delegate({ from: 'user', to: needAgent(values.to, '--to'), prompt, cwd: values.cwd || process.cwd(), title: values.title, allow_edits: values['allow-edits'], isolate: values.isolate, model: values.model });
+      let task = await delegate({ from: 'user', to: needAgent(values.to, '--to'), prompt, cwd: values.cwd || process.cwd(), title: values.title, allow_edits: values['allow-edits'], isolate: values.isolate, model: values.model, effort: values.effort });
       console.log(`Started ${task.id} (${task.status}).`);
       if (values.wait) task = await waitFor(task.id, Number(values.wait));
       show(task, describe);
@@ -176,6 +180,23 @@ export async function main(argv) {
       const { positionals } = opt({});
       const { cancel, describe } = await import('./tasks.js');
       console.log(describe(cancel(positionals[0]), { full: false }));
+      return;
+    }
+
+    case 'models': {
+      const { values } = opt({ for: { type: 'string' } });
+      const { formatOptions } = await import('./models.js');
+      console.log(formatOptions(needAgent(values.for, '--for')));
+      return;
+    }
+
+    case 'model': {
+      const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' } });
+      if (!positionals[0]) die('Usage: cxag model --for codex|antigravity <model|default> [--effort E]');
+      const { setChoice, describeChoice } = await import('./models.js');
+      const agent = needAgent(values.for, '--for');
+      setChoice(agent, { model: positionals[0], effort: values.effort });
+      console.log(`Saved. ${agent} will now use: ${describeChoice(agent)}.`);
       return;
     }
 

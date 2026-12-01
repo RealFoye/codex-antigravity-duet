@@ -6,11 +6,16 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('agy 0.0.0-fake'); process.exit(0); }
+if (args[0] === 'models') {
+  console.log('Fetching available models...\nagy-model-a-low\tModel A (Low)\nagy-model-a-high\tModel A (High)\nagy-model-b\tModel B');
+  process.exit(0);
+}
 
 const get = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
 const prompt = get('-p');
 const mode = get('--mode');
 const model = get('--model') || 'default';
+const effort = get('--effort') || 'default';
 const resumed = get('--conversation');
 const id = resumed || 'agy-conv-1';
 const emit = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -36,7 +41,7 @@ emit({ event: 'result', result: {
   conversation_id: id,
   status: 'SUCCESS',
   response: [
-    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} delegated=${process.env.CXAG_DELEGATED} cwd=${process.cwd()}`,
+    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.CXAG_DELEGATED} cwd=${process.cwd()}`,
     `PROMPT<<${prompt}>>`,
   ].join('\n'),
   usage: { total_tokens: 1 },

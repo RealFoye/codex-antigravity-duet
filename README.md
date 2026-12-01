@@ -8,6 +8,7 @@
 | **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，cxag 在后台用官方 Antigravity 命令行 `agy -p` 跑，结果自动回到 Codex。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **派活 + 审查 + 打回重做** | 一方让另一方在独立的 git 工作副本里写代码，拿回改动对比（diff）审查；不满意就打回，在同一个副本、同一个会话里重做；满意了再一键合进项目。 |
+| **选模型和思考等级** | 第一次派活时列出对方能用的模型和思考等级让你选，之后记住；想换随时说。 |
 | **信箱** | 两个 agent 之间留言，不带任务。 |
 | **配置同步** | MCP 服务器、skills、规则文件（AGENTS.md / GEMINI.md）在两边之间同步，先预览再写入，可完全撤销。 |
 
@@ -76,12 +77,30 @@ node bin/cxag.js status
 | `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改 |
 | `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
 | `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论 |
+| `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
+| `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认） |
 | `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
 | `task_list` / `task_cancel` | 查看、取消任务 |
 | `send_message` / `read_inbox` | 两个 agent 之间留言 |
 | `bridge_status` | 检查两边是否可用 |
 
 在 Antigravity App 里第一次调用 cxag 的工具时，App 可能会问一次是否允许，选「始终允许」即可。
+
+## 选模型和思考等级
+
+- **第一次派活**：不会直接开始，而是先列出对方能用的模型和思考等级，让你选（也可以选「default」，用对方自己的默认）。选完会记住，两个 App 和命令行共用这个选择。
+- **想换的时候**：直接说「换成 gpt-6.2-sol」「思考等级调到 high」「Antigravity 换成 Claude」，agent 会帮你改；之后的任务和正在进行的多轮讨论都用新的。
+- **只想这一次用别的**：说「这次用 xxx」，只影响这一个任务。
+- 选的模型或等级对方不支持时，会当场拒绝并列出可选项。
+- Codex 的思考等级是单独一项（low / medium / high / xhigh / max / ultra，依模型而定）；Antigravity 的大多数模型把等级写在名字里（如 `gemini-4-neon-high`），选对应的那个即可。
+
+命令行里也可以看和改：
+
+```text
+cxag models --for codex                          列出 Codex 的模型、思考等级和当前选择
+cxag model --for codex gpt-6.2-sol --effort high 选择
+cxag model --for antigravity default             恢复 Antigravity 的默认
+```
 
 ## 派活 + 审查 + 打回重做
 
@@ -101,7 +120,7 @@ Antigravity 审查 diff
 ## 命令行
 
 ```text
-cxag delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] "任务"
+cxag delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] "任务"
 cxag tasks                     最近的任务
 cxag task <id> [--wait 秒]     查看 / 等待一个任务
 cxag followup <id> [--allow-edits] "追加内容"

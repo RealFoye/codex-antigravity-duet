@@ -7,6 +7,7 @@ import { paths, codexBin } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
+import { describeChoice } from './models.js';
 
 const execFileP = promisify(execFile);
 
@@ -39,9 +40,11 @@ export async function statusReport({ me } = {}) {
     'Codex',
     `  ${mark(cx.version)}CLI: ${cx.version ? `${cx.version} (${cx.bin})` : cx.error}`,
     `  ${mark(cx.bridgeInstalled)}cxag MCP server in ${paths.codexConfig}${cx.configError ? ` (${cx.configError})` : ''}`,
+    `     Model for tasks: ${describeChoice('codex')}`,
     'Antigravity',
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,
     `  ${mark(ag.pluginInstalled)}cxag plugin in ${paths.agPluginDir}`,
+    `     Model for tasks: ${describeChoice('antigravity')}`,
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
     `  Unread messages for Codex: ${h.unreadCount('codex')}, for Antigravity: ${h.unreadCount('antigravity')}`,

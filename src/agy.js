@@ -57,6 +57,7 @@ export function buildAgyArgs(task) {
   const prompt = opts.session_id ? task.prompt : frame(task);
   const args = ['-p', prompt, '--output-format', 'stream-json', '--mode', opts.allow_edits ? 'auto' : 'plan'];
   if (opts.model) args.push('--model', opts.model);
+  if (opts.effort) args.push('--effort', opts.effort);
   if (opts.session_id) args.push('--conversation', opts.session_id);
   return args;
 }
@@ -84,7 +85,7 @@ export async function runAgyTask(taskId) {
     cwd: workDir(task),
     env: delegatedEnv(),
     eventsFile: path.join(dir, 'events.jsonl'),
-    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default' } }),
+    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }),
     onEvent: (ev) => {
       const body = payload(ev);
       const id = ev.conversation_id || body.conversation_id;

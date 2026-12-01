@@ -130,7 +130,7 @@ test('isolate needs a git repository', async () => {
 
 test('a Codex model the CLI cannot use is rejected up front, with the alternatives', async () => {
   await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, prompt: 'x', model: 'gpt-6.2-sol' }),
-    /"gpt-6\.2-sol" is not available to the Codex CLI.*Available: cli-model, gpt-other/s);
+    /"gpt-6\.2-sol" is not available to this Codex CLI version.*Available: cli-model, gpt-other/s);
 });
 
 test('an isolated task whose worktree is missing refuses to run in the project folder', async () => {

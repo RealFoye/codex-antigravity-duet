@@ -235,7 +235,7 @@ test('Antigravity tasks run agy headless in plan mode, in the given folder', asy
   const done = await tasks.waitFor(t.id, 20);
   assert.equal(done.status, 'done', done.error);
   assert.equal(done.external_id, 'agy-conv-1');
-  assert.match(done.result, /^AGY RESULT conv=agy-conv-1 resumed=false mode=plan model=default delegated=1/);
+  assert.match(done.result, /^AGY RESULT conv=agy-conv-1 resumed=false mode=plan model=default effort=default delegated=1/);
   assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
   assert.match(done.result, /\[cxag task t_[0-9a-f]+\] This task was handed to you by Codex/);
   assert.match(done.result, /This is a read-only task/);
@@ -246,8 +246,8 @@ test('Antigravity tasks run agy headless in plan mode, in the given folder', asy
   assert.match(fd.result, /conv=agy-conv-1 resumed=true mode=plan/);
   assert.match(fd.result, /PROMPT<<Is it worth building\?>>/);
 
-  const w = await tasks.delegate({ from: 'codex', to: 'antigravity', prompt: 'Fix it', cwd: WORK, allow_edits: true, model: 'pro' });
-  assert.match((await tasks.waitFor(w.id, 20)).result, /mode=auto model=pro/);
+  const w = await tasks.delegate({ from: 'codex', to: 'antigravity', prompt: 'Fix it', cwd: WORK, allow_edits: true, model: 'agy-model-b' });
+  assert.match((await tasks.waitFor(w.id, 20)).result, /mode=auto model=agy-model-b/);
 });
 
 test('Antigravity policy denials are surfaced, and failures carry the error', async () => {
@@ -284,11 +284,14 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
   const cx = await mcpClient('codex');
   try {
     const names = (await ag.listTools()).tools.map((t) => t.name).sort();
-    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'read_inbox', 'send_message', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
+    assert.deepEqual(names, ['ask_codex', 'bridge_status', 'codex_models', 'read_inbox', 'send_message', 'set_codex_model', 'task_apply', 'task_cancel', 'task_discard', 'task_followup', 'task_list', 'task_wait']);
     const cxAsk = (await cx.listTools()).tools.find((t) => t.name === 'ask_antigravity');
     assert.ok(cxAsk.inputSchema.properties.allow_edits);
     assert.equal((await ag.listTools()).tools.find((t) => t.name === 'task_wait').annotations.readOnlyHint, true);
 
+    const first = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'Review src/', cwd: WORK } });
+    assert.match(textOf(first), /^NOT STARTED/, 'the first handoff asks the user to pick a model');
+    await ag.callTool({ name: 'set_codex_model', arguments: { model: 'default' } });
     const r = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'Review src/', cwd: WORK, wait_seconds: 20 } });
     assert.ok(!r.isError, textOf(r));
     assert.match(textOf(r), /antigravity → codex — DONE/);
@@ -297,6 +300,7 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     const r2 = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'Explain', cwd: WORK, model: 'gpt-other', wait_seconds: 20 } });
     assert.match(textOf(r2), /model=gpt-other/, 'an explicit model wins');
 
+    await cx.callTool({ name: 'set_antigravity_model', arguments: { model: 'default' } });
     const q = await cx.callTool({ name: 'ask_antigravity', arguments: { prompt: 'Is this project useful?', cwd: WORK, wait_seconds: 20 } });
     assert.match(textOf(q), /codex → antigravity — DONE/);
     assert.match(textOf(q), /mode=plan/);

@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS messages (
   read_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS messages_to ON messages(to_agent, read_at);
+CREATE TABLE IF NOT EXISTS prefs (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 `;
 
 const now = () => new Date().toISOString();
@@ -114,6 +118,18 @@ export class Hub {
 
   countOpen(to) {
     return this.db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE to_agent = ? AND status IN ('queued', 'running')`).get(to).n;
+  }
+
+  // ---- preferences (e.g. the model the user chose for each side) -----------
+
+  getPref(key) {
+    const row = this.db.prepare('SELECT value FROM prefs WHERE key = ?').get(key);
+    return row ? JSON.parse(row.value) : null;
+  }
+
+  setPref(key, value) {
+    this.db.prepare('INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, JSON.stringify(value));
   }
 
   // ---- messages ----------------------------------------------------------
