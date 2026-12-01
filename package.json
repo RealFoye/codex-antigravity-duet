@@ -1,0 +1,22 @@
+{
+  "name": "cxag",
+  "version": "0.1.0",
+  "description": "Connect OpenAI Codex and Google Antigravity: two-way task delegation, a shared mailbox, and config sync.",
+  "type": "module",
+  "bin": {
+    "cxag": "bin/cxag.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.js"
+  },
+  "license": "MIT",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.6.7"
+  }
+}
