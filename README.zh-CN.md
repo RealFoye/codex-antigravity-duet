@@ -1,0 +1,260 @@
+[English](README.md) | **简体中文**
+
+# codex-antigravity-duet：让 Codex 和 Antigravity 二重奏
+
+`duet` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。派出去的活在两边的 App 里都能看到、能接着聊。
+
+> 非官方项目，与 OpenAI、Google 无关。Codex 和 Antigravity 是各自公司的产品名。
+
+| 功能 | 说明 |
+| --- | --- |
+| **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，duet 在后台开一个 Codex 对话去做，结果自动回到 Antigravity。 |
+| **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，duet 让 Antigravity App 开一个对话去做，结果自动回到 Codex。 |
+| **两边 App 里都看得到** | 在 Codex 的 111 项目里派活给 Antigravity，Antigravity App 的 111 项目里就会出现这个对话（反过来也一样）；你可以点进去看全过程、接着聊。对方 App 里还没有这个文件夹的项目时，自动新建一个。 |
+| **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
+| **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
+| **派活 + 审查 + 打回重做** | 一方让另一方在独立的 git 工作副本里写代码，拿回改动对比（diff）审查；不满意就打回，在同一个副本、同一个会话里重做；满意了再一键合进项目。 |
+| **选模型和思考等级** | 第一次派活时列出对方能用的模型和思考等级让你选，之后记住；想换随时说。 |
+| **信箱** | 两个 agent 之间留言，不带任务。 |
+| **配置同步** | MCP 服务器、skills、规则文件（AGENTS.md / GEMINI.md）在两边之间同步，先预览再写入，可完全撤销。 |
+
+特点：
+
+- **不碰登录凭证**：Codex 用官方的 `codex app-server` 接口（Codex App 和 VS Code 插件用的就是它）；Antigravity 用 App 在本机给自己的客户端开放的接口。后者不是公开文档里的接口，Antigravity 升级后可能变化；它失效或 App 没开时，duet 自动改用官方命令行 `agy -p`（这时对话不会出现在 App 里）。
+- **不用来回点同意**：派出去的任务没人盯着，所以不会停下来等你点：
+  - Codex：只读任务用只读沙箱，可改任务用 workspace-write 沙箱，不弹审批。
+  - Antigravity，可改任务：用 App 的「自动」权限档，安全的操作由 Antigravity 自己的策略放行，还要问人的一律自动拒绝。
+  - Antigravity，只读任务：每条命令都先问，duet 只批准明确只读的命令（`ls`、`cat`、`grep`、`find`、`git log/diff/show` 等），其余一律拒绝，结果里会列出被拒绝了什么。
+  - Codex 里调用 duet 的工具也不再每次询问。
+- **默认只读**：只有你说了「可以改文件」，对方才会改。每个改文件的任务都会附上它到底改了哪些文件和 diff（不会把你自己没提交的改动算到它头上）。
+- **任务不会丢**：每个任务由独立的后台进程执行、结果写进本地数据库。MCP 调用超时或对话关掉都不影响。
+- **防止互相踢皮球、无限循环**：
+  - 被派出去的会话不能再派活：Codex 那边直接关掉了 duet；Antigravity App 里的对话想调用 duet 的工具，会被 duet 自动拒绝。即使你在 App 里把 duet 设成了「总是允许」，duet 也能认出调用来自它派出的对话并拒绝。
+  - 同一个会话来回最多 5 轮（`duet rounds <N>` 可改），到了就停，agent 必须先向你汇报、问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `duet followup` 不受限制。
+- **处理版本和模型不一致**：自动选用机器上版本最新的 Codex（包括桌面 App 自带的那份），所以桌面端能用的高级模型这里也能用。
+
+## 安装
+
+需要：Node 22.13+、Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。
+
+1. 安装依赖：
+
+```bash
+npm install
+```
+
+2. （可选）安装 Antigravity 官方命令行，App 没开时用它兜底：
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+`agy` 一般会直接沿用 Antigravity App 的登录；如果派活时提示需要登录，在终端运行一次 `agy` 登录即可。
+
+3. 把 duet 装到两边：
+
+```bash
+node bin/duet.js install
+```
+
+`install` 会做三件事：
+
+- 在 `~/.codex/config.toml` 末尾加一段带标记的 `[mcp_servers.duet]`（写之前备份到 `~/.duet/backups/`，原有内容和注释不动），并设置 `default_tools_approval_mode = "approve"`，Codex 调用 duet 时不再每次询问。
+- 在 `~/.codex/AGENTS.md` 末尾加一段带标记的规则：用户提到 Antigravity 时用 duet。
+- 新建 Antigravity 插件 `~/.gemini/config/plugins/duet/`（MCP 服务器 + 规则），Antigravity 自动加载，不用重启。
+
+装完新开一个 Codex 对话即可使用。检查状态：
+
+```bash
+node bin/duet.js status
+```
+
+想在任意目录直接用 `duet` 命令，可以 `npm link`。
+
+## 更新
+
+拉取新版本后：
+
+```bash
+git pull
+npm install
+node bin/duet.js install
+```
+
+`install` 可以重复运行，它会把两边的 duet 规则刷新成新版本的写法，你自己的配置不动。然后：
+
+- Antigravity：在 MCP Servers 里重启 duet（或者重启 App），新代码才会生效。
+- Codex：新开一个对话。
+
+**从 cxag 升级**：这个项目以前叫 cxag。更新后照样运行一次 `node bin/duet.js install`，它会自动：
+
+- 把任务记录、信箱、你选的模型和轮数上限搬到 `~/.duet`；
+- 删掉旧版写进 Codex 配置、`AGENTS.md` 和 Antigravity 插件里的 cxag 部分，换成 duet 的；
+- 保留旧的 `~/.cxag` 文件夹，因为还没合进项目的隔离副本（git worktree）在里面，`apply` / `discard` 照常可用。处理完后可以删掉它。
+
+然后在 Antigravity 里重启 MCP（或重启 App），让它停掉旧的 cxag、启动 duet；Codex 新开一个对话。
+
+## 在 agent 里怎么用
+
+直接说人话就行，不用提 duet：
+
+- 在 Antigravity 里：「让 Codex 审查一下 src/ 目录」
+- 在 Codex 里：「用 Antigravity 看看这个项目在干什么，然后和它讨论一下这个项目有没有意义」
+- 多轮讨论：「让 Codex 审查 latex/ 里的论文，你逐条判断它说得对不对，再和它讨论有分歧的地方，来回 2–3 轮，最后给我汇总」
+- 要改文件时说清楚：「让 Codex 修好这个 bug，可以改文件」
+- 派活 + 审查：「让 Codex 实现登录功能，你来审查，不好就打回让它重做，好了再合进来」
+- 留言：「给 Codex 留言：接口改了」「看看收件箱」
+
+工具：
+
+| 工具 | 作用 |
+| --- | --- |
+| `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改 |
+| `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
+| `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
+| `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
+| `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认） |
+| `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
+| `task_list` / `task_cancel` | 查看、取消任务 |
+| `send_message` / `read_inbox` | 两个 agent 之间留言 |
+| `bridge_status` | 检查两边是否可用 |
+
+在 Antigravity App 里第一次调用 duet 的工具时，App 可能会问一次是否允许，选「始终允许」即可。
+
+## 选模型和思考等级
+
+- **第一次派活**：不会直接开始，而是先列出对方能用的模型和思考等级，让你选（也可以选「default」，用对方自己的默认）。选完会记住，两个 App 和命令行共用这个选择。
+- **想换的时候**：直接说「换成 gpt-6.2-sol」「思考等级调到 high」「Antigravity 换成 Claude」，agent 会帮你改；之后的任务和正在进行的多轮讨论都用新的。
+- **只想这一次用别的**：说「这次用 xxx」，只影响这一个任务。
+- 选的模型或等级对方不支持时，会当场拒绝并列出可选项。
+- Codex 的思考等级是单独一项（low / medium / high / xhigh / max / ultra，依模型而定）；Antigravity 的大多数模型把等级写在名字里（如 `gemini-4-neon-high`），选对应的那个即可。
+
+命令行里也可以看和改：
+
+```text
+duet models --for codex                          列出 Codex 的模型、思考等级和当前选择
+duet model --for codex gpt-6.2-sol --effort high 选择
+duet model --for antigravity default             恢复 Antigravity 的默认
+```
+
+## 派活 + 审查 + 打回重做
+
+```text
+你：「让 Codex 实现 X，你来审查，不好就打回重做」
+Antigravity ──ask_codex(isolate)──▶ Codex 在独立 git 副本里写 ──▶ 结果 + diff
+Antigravity 审查 diff
+   ├─ 不好 ──task_followup("这里改成……")──▶ Codex 在同一副本、同一会话里重做 ──▶ 新的 diff ──▶ 再审
+   └─ 好了 ──task_apply──▶ 改动写进你的项目（只改工作区，不暂存、不提交）
+```
+
+- 隔离副本是项目当前提交（HEAD）的 `git worktree`，放在 `~/.duet/jobs/<task_id>/worktree`。你还没提交的改动不在副本里，也不会被覆盖。
+- 合进项目前会先检查补丁能不能干净地打上；如果你在这期间改了同样的地方，会拒绝合入并保留副本，让你自己决定。
+- 不是 git 仓库的文件夹不能用隔离模式；直接改的模式下也就无法列出 diff，只能看对方的说明。
+- 反过来同样：在 Codex 里说「让 Antigravity 写，你来审查」。
+
+## 命令行
+
+```text
+duet delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] "任务"
+duet tasks                     最近的任务
+duet task <id> [--wait 秒]     查看 / 等待一个任务
+duet followup <id> [--allow-edits] "追加内容"
+duet apply <id>                把隔离任务的改动合进项目
+duet discard <id>              丢弃隔离任务的改动
+duet cancel <id>
+duet rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
+duet send --to codex "留言"
+duet inbox --as antigravity
+```
+
+## 配置同步
+
+```bash
+node bin/duet.js sync
+```
+
+默认只预览，不写任何东西。确认后加 `--apply`：
+
+```bash
+node bin/duet.js sync --apply
+```
+
+可选参数：`--from codex|antigravity|both`、`--only mcp,skills,rules`、`--exclude 名字,名字`。
+
+| 方向 | 读哪里 | 写到哪里 |
+| --- | --- | --- |
+| Codex → Antigravity | `config.toml` 的 `[mcp_servers]`、`~/.codex/skills`、`~/.codex/prompts`、`~/.codex/AGENTS.md` | duet 插件里（`mcp_config.json`、`skills/`、`rules/`） |
+| Antigravity → Codex | `~/.gemini/config/mcp_config.json`、`~/.gemini/config/skills`、`GEMINI.md` / `AGENTS.md` | `config.toml` 和 `~/.codex/AGENTS.md` 的 duet 区块、`~/.codex/skills`（带 `.duet-synced` 标记） |
+
+- Codex App 自己用的内部服务器（`computer-use`、`node_repl` 等）会自动跳过。
+- 重名的不覆盖：MCP 服务器加前缀（`codex-xxx` / `ag-xxx`），skill 直接跳过。
+- 同步过去的东西不会再被同步回来。密钥不会打印出来。
+
+只想在这两个工具之间同步，用 duet 就够了。要在更多工具（Cursor、Claude Code 等）之间统一管理规则和 MCP，可以看 [rulesync](https://github.com/dyoshikawa/rulesync)。
+
+## 卸载
+
+```bash
+node bin/duet.js uninstall
+```
+
+删掉 duet 写过的所有东西：`config.toml` 和 `AGENTS.md` 里的区块、Antigravity 插件、同步过去的 skills。你自己的配置恢复原样。加 `--purge` 会连任务记录、信箱和备份（`~/.duet/`）一起删。
+
+## 工作原理
+
+```text
+ Antigravity agent ──MCP──┐                        ┌──MCP── Codex agent
+                          ▼                        ▼
+                duet mcp --as antigravity     duet mcp --as codex
+                          │                        │
+                          └───── ~/.duet/hub.db ───┘   (SQLite：任务 + 信箱)
+                                    │       │
+   交给 Codex：后台进程 ── codex app-server ─┘       └─ 交给 Antigravity：后台进程 ── Antigravity App
+   对话出现在 Codex App 的对应项目里                       对话出现在 Antigravity App 的对应项目里
+   （只读 = read-only 沙箱，可改 = workspace-write）       （App 没开时改用 agy -p，不在 App 里显示）
+```
+
+- 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.duet/jobs/<task_id>/`。duet 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
+- 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存；在 App 里也能看到每一轮。
+- 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
+- 每边同时最多 4 个进行中的任务。
+
+## 注意事项
+
+- **Antigravity App 要开着**：任务才会出现在 App 里。App 没开时，新任务改用 `agy` 命令行在后台跑（不在 App 里显示）；已经在 App 里的对话要接着聊，需要先打开 App。`duet status` 会显示 App 是否在运行。
+- **在 App 里点了停止**：派活的一方会收到「在 Antigravity App 里被停止了」，而不是一个说不清的失败；想让它接着做，用 `task_followup` 继续同一个对话。
+- **Antigravity 只读任务的边界**：App 能拦住命令，但拦不住它在项目文件夹里直接改文件。所以只读任务开始前 duet 会记下项目状态，结束后如果发现文件被改了，结果里会明确警告，并附上 diff 和一条能精确撤销的 `git apply -R` 命令（项目需要是 git 仓库）。
+- **在 App 里的 Antigravity 对话也能看到 duet 的工具**：因为 App 对所有对话共用一个 duet。duet 派出去的对话一旦调用 duet 的工具，会被自动拒绝，并告诉它自己把活干完。
+- **轮数上限的边界**：上限防的是 agent 自己没完没了地追问。到上限后 agent 应当停下来问你；如果它硬要开一个新任务绕过去，duet 拦不住（规则里明确禁止了）。单个任务内部跑多久、用多少 token，由 Codex / Antigravity 自己控制。
+- **想固定走某一种方式**：环境变量 `DUET_AG_BACKEND=cli` 让 Antigravity 任务总用 `agy` 命令行；`DUET_CODEX_BACKEND=exec` 让 Codex 任务改用 `codex exec`（这样不会出现在 Codex App 里）。Codex 命令行太旧、没有 app-server 时，duet 会自动改用 `codex exec`。
+- **合进项目后想撤销**：`task_apply` 的返回里有一条 `git apply -R <补丁>` 命令，能精确撤掉这次合入的改动。
+- **Codex 版本和模型**：能用哪些模型取决于 Codex 客户端的版本，新模型（如 `gpt-6.2-*`）需要新版本。duet 会在终端的 `codex`、Codex.app 自带的、ChatGPT.app 自带的（桌面端 Codex 用的就是它）这几个里自动挑版本最新的那个。终端里的 `codex` 太旧的话，可以用 `codex update` 升级。指定了当前版本用不了的模型时，派活当场被拒绝并列出能用的模型；没指定模型而配置里的默认模型用不了时，自动换成能用的。想固定用哪个 codex，设环境变量 `DUET_CODEX_BIN`。
+- **「Codex 想访问文稿」弹窗**：这是 Codex 读取它自己的配置（里面登记了 `~/Documents` 下的项目）时 macOS 弹的，duet 不读这个文件夹。
+
+## 文件位置
+
+| 路径 | 内容 |
+| --- | --- |
+| `~/.duet/hub.db` | 任务、信箱，以及你的选择（两边的模型、轮数上限） |
+| `~/.duet/jobs/<task_id>/` | 每个任务的事件日志、改动的 diff；隔离任务的 git 副本也放在这里 |
+| `~/.duet/*-models.json` | 两边模型列表的缓存 |
+| `~/.duet/state.json` | duet 装了 / 同步了什么（卸载靠它） |
+| `~/.duet/backups/` | 每次改 `config.toml` 前的备份 |
+
+## 类似项目
+
+| 项目 | 和 duet 的区别 |
+| --- | --- |
+| [zbush/antigravity-codex-plugin](https://github.com/zbush/antigravity-codex-plugin) | 同样双向、用官方命令行；没有隔离副本审查流程、信箱、配置同步、模型兼容处理 |
+| [crazyzhang277/codex-antigravity-bridge](https://github.com/crazyzhang277/codex-antigravity-bridge) | 只有 Codex → Antigravity，重点是在独立 git worktree 里并行实现 |
+| [aa-blinov/agent-orchestrator](https://github.com/aa-blinov/agent-orchestrator) | 支持更多 agent（Claude Code、OpenCode），同步调用 |
+| [mcp_agent_mail](https://github.com/Dicklesworthstone/mcp_agent_mail) | 功能完整的多 agent 信箱 |
+| [rulesync](https://github.com/dyoshikawa/rulesync) | 跨十几种工具的规则 / MCP / skills 同步 |
+
+## 测试
+
+```bash
+npm test
+```
+
+测试用临时 HOME、假的 `codex`（含 app-server）、假的 `agy` 和假的 Antigravity App 本机服务，不碰你的真实配置。
