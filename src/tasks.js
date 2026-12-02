@@ -3,11 +3,58 @@ import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
+import { findApp, conversationCallingCxag } from './ag-app.js';
 import { getChoice, validate } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
+export const DEFAULT_MAX_ROUNDS = 5;
+const PRETTY = { codex: 'Codex', antigravity: 'Antigravity' };
+const NO_HAND_ON = 'This session was itself handed a task through cxag, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
+
+// ---- round limit ----------------------------------------------------------------------
+// One conversation (a task and its follow-ups) may go back and forth this many rounds;
+// then cxag stops it so the user decides, instead of two agents using up tokens in a loop.
+
+/** Rounds per conversation before cxag stops and the user decides. */
+export function maxRounds() {
+  const fromEnv = Number(process.env.CXAG_MAX_ROUNDS);
+  if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
+  const pref = hub().getPref('max_rounds');
+  return Number.isInteger(pref) && pref > 0 ? pref : DEFAULT_MAX_ROUNDS;
+}
+
+export function setMaxRounds(n) {
+  const v = Number(n);
+  if (!Number.isInteger(v) || v < 1 || v > 50) throw new Error('The round limit must be a whole number from 1 to 50.');
+  hub().setPref('max_rounds', v);
+  return v;
+}
+
+/** Which round of its conversation a task is (the first task is round 1). */
+export function roundOf(task) {
+  let n = 0;
+  for (let t = task; t && n < 1000; t = t.parent_id ? hub().getTask(t.parent_id) : null) {
+    if (t.meta.round) return t.meta.round + n;
+    n += 1;
+  }
+  return n;
+}
+
+/** The last round this task's conversation may have without asking the user again. */
+export const roundLimitOf = (task) => maxRounds() + (task.meta.extra_rounds || 0);
+
+function roundLimitReached(prev, round, limit) {
+  const peer = PRETTY[prev.to_agent];
+  const wt = prev.meta.worktree && !prev.meta.worktree.closed;
+  return [
+    `Stopped by cxag: this conversation with ${peer} has had ${round} rounds, which is the limit (${limit}). cxag stops here so the two agents cannot keep going back and forth and use up tokens.`,
+    `Do not continue it another way (no new ask_${prev.to_agent} task for the same work).`,
+    `Now tell the user where things stand: what ${peer} did, what you agree on, what is still open${wt ? `, and that its changes are still unapplied in a worktree (task_apply or task_discard ${prev.id})` : ''}. Then ask the user whether to keep going.`,
+    `Only if the user says to keep going, call task_followup again with user_approval set to the user's own words; that allows ${maxRounds()} more rounds.`,
+  ].join('\n');
+}
 
 export const otherAgent = (a) => (a === 'codex' ? 'antigravity' : a === 'antigravity' ? 'codex' : null);
 
@@ -18,19 +65,18 @@ function titleFrom(prompt) {
 
 /**
  * Create a task for `to` and start it in the background.
- * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, session_id, parent_id, worktree }
+ * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, session_id, backend, parent_id, worktree }
  * isolate: work in a fresh git worktree of cwd, so nothing reaches the project until task_apply.
  */
 export async function delegate(opts) {
   const h = hub();
   const to = opts.to;
-  if (process.env.CXAG_DELEGATED === '1') {
-    throw new Error('This session was itself handed a task through cxag, so it cannot hand work on (this prevents loops). Do the work yourself and put everything in your final answer.');
-  }
+  if (process.env.CXAG_DELEGATED === '1') throw new Error(NO_HAND_ON);
   if (!AGENTS.includes(to)) throw new Error(`"to" must be one of: ${AGENTS.join(', ')}`);
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
-  if (to === 'antigravity' && !agyInstalled()) throw new Error(notInstalledMessage());
+  const agBackend = opts.backend || process.env.CXAG_AG_BACKEND || 'auto';
+  if (to === 'antigravity' && agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
   // An explicit model/effort wins; otherwise use what the user chose for this side.
   const choice = getChoice(to);
   const model = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : choice?.model);
@@ -39,6 +85,13 @@ export async function delegate(opts) {
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
     throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open cxag tasks. Wait for one to finish (task_list) or cancel one.`);
+  }
+  // A conversation in the Antigravity app runs without CXAG_DELEGATED (the app starts
+  // cxag's MCP server once for all its conversations), so check whether the caller is one
+  // that cxag itself started: it then has a cxag tool call in flight.
+  if (opts.from === 'antigravity') {
+    const inApp = h.listTasks({ to: 'antigravity', status: 'running', limit: 20 }).filter((t) => t.meta.backend === 'app' && t.external_id);
+    if (inApp.length && await conversationCallingCxag(inApp.map((t) => t.external_id))) throw new Error(NO_HAND_ON);
   }
   const isolated = Boolean(opts.isolate || opts.worktree);
   let task = h.createTask({
@@ -53,9 +106,19 @@ export async function delegate(opts) {
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
+      ...(opts.backend ? { backend: opts.backend } : {}),
     },
     parentId: opts.parent_id || null,
   });
+  // A follow-up continues the same conversation, so it lives in the same app project.
+  const parent = opts.parent_id ? h.getTask(opts.parent_id) : null;
+  const inherited = Object.fromEntries(['codex_project', 'ag_project'].filter((k) => parent?.meta[k]).map((k) => [k, parent.meta[k]]));
+  task = h.updateTask(task.id, { meta: {
+    ...inherited,
+    round: opts.round || 1,
+    ...(opts.extra_rounds ? { extra_rounds: opts.extra_rounds } : {}),
+    ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
+  } });
   if (isolated) {
     try {
       const wt = opts.worktree || createWorktree(task.cwd, path.join(jobDir(task.id), 'worktree'));
@@ -68,8 +131,12 @@ export async function delegate(opts) {
   return startRunner(task, to === 'codex' ? '_run-codex' : '_run-agy');
 }
 
-/** Continue the same Codex thread / Antigravity conversation as an earlier task. */
-export async function followUp({ from, taskId, prompt, allow_edits, model, effort }) {
+/**
+ * Continue the same Codex thread / Antigravity conversation as an earlier task.
+ * After maxRounds() rounds an agent is stopped until the user agrees to go on; it then
+ * passes the user's words as user_approval. Follow-ups the user starts (from 'user') are not limited.
+ */
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort, user_approval }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -77,6 +144,16 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
   if (!open.external_id) throw new Error(`Task ${taskId} has no ${prev.to_agent} session to continue.`);
   const wt = prev.meta.worktree;
   if (wt?.closed) throw new Error(`Task ${taskId}'s worktree was already ${wt.closed}. Start a new task instead.`);
+  const round = roundOf(prev) + 1;
+  let extra = prev.meta.extra_rounds || 0;
+  let moreRounds = null;
+  if (round > roundLimitOf(prev)) {
+    const said = user_approval?.trim();
+    if (from !== 'user' && !said) throw new Error(roundLimitReached(prev, round - 1, roundLimitOf(prev)));
+    // Another full set of rounds from here.
+    extra = round - 1;
+    moreRounds = { after_round: round - 1, by: from === 'user' ? 'the user (cxag CLI)' : 'the user, via the agent', user_said: said ? said.slice(0, 500) : null };
+  }
   return delegate({
     from,
     to: prev.to_agent,
@@ -88,8 +165,14 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     model,
     effort,
     session_id: open.external_id,
+    // The conversation lives where it started: the app, the agy CLI, or a Codex exec/app-server thread.
+    // (Antigravity tasks from before the app backend all ran with the agy CLI.)
+    ...(open.meta.backend || open.to_agent === 'antigravity' ? { backend: open.meta.backend || 'cli' } : {}),
     parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
+    round,
+    extra_rounds: extra,
+    ...(moreRounds ? { more_rounds: moreRounds } : {}),
   });
 }
 
@@ -153,6 +236,19 @@ export function cancel(taskId) {
   return cancelRunnerTask(task);
 }
 
+/** Where the user can open this task's conversation themselves. */
+export function whereShown(task) {
+  const m = task.meta || {};
+  if (task.to_agent === 'codex') {
+    if (m.backend === 'exec') return 'not in the Codex app (ran with codex exec)';
+    if (m.backend === 'app-server') return `the Codex app${m.codex_project ? `, project "${m.codex_project.name}"` : ''}`;
+    return null;
+  }
+  if (m.backend === 'app') return `the Antigravity app${m.ag_project ? `, project "${m.ag_project.name}"` : ''}`;
+  if (m.backend === 'cli') return 'not in the Antigravity app (ran with the agy CLI because the app was not running)';
+  return null;
+}
+
 /** Human/agent-readable view of a task. */
 export function describe(task, { full = true } = {}) {
   if (!task) return 'No such task.';
@@ -165,11 +261,19 @@ export function describe(task, { full = true } = {}) {
   const wt = task.meta.worktree;
   if (wt) lines.push(`Worktree: ${wt.path} (${wt.closed || 'changes not applied yet: task_apply / task_followup / task_discard'})`);
   if (task.external_id) lines.push(`${task.to_agent === 'codex' ? 'Codex thread' : 'Antigravity conversation'}: ${task.external_id}`);
+  const where = whereShown(task);
+  if (where) lines.push(`Shown in: ${where}`);
   if (task.meta.model || task.options.model) lines.push(`Model: ${task.options.model || task.meta.model}${task.options.effort ? `, thinking ${task.options.effort}` : ''}`);
   if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
+  const round = roundOf(task);
+  const limit = roundLimitOf(task);
+  lines.push(`Round: ${round} of ${limit} in this conversation${task.meta.more_rounds ? ` (the user allowed more after round ${task.meta.more_rounds.after_round})` : ''}`);
   lines.push(`Created: ${task.created_at}${task.finished_at ? `  Finished: ${task.finished_at}` : ''}`);
   if (!TERMINAL.has(task.status) && task.meta.steps) lines.push(`Progress: ${task.meta.steps} steps so far`);
   if (full && task.result) lines.push('', 'Result:', task.result);
   if (full && task.error) lines.push('', 'Error:', task.error);
+  if (full && TERMINAL.has(task.status) && round >= limit) {
+    lines.push('', `[cxag] That was the last round allowed (${limit}). Do not send another task_followup now: report to the user where things stand and ask whether to keep going. Continue only if the user says so, passing their words as user_approval.`);
+  }
   return lines.join('\n');
 }

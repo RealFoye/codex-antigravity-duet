@@ -4,11 +4,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
-import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, applyTask, discardTask, MAX_WAIT_SECONDS } from './tasks.js';
+import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, applyTask, discardTask, maxRounds, MAX_WAIT_SECONDS } from './tasks.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice } from './models.js';
 
-const VERSION = '0.2.0';
+const VERSION = '0.3.0';
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
@@ -21,6 +21,7 @@ function instructions(me) {
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
 - Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
+- Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then cxag refuses further task_followup: stop, tell the user where things stand and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.
 - task_wait / task_list / task_cancel: follow tasks you handed over.
 - send_message / read_inbox: short notes between the two agents, no task attached.
 If your prompt starts with "[cxag task <id>]", the task was handed to you: just do it; your final answer goes back automatically.`;
@@ -64,10 +65,10 @@ export function buildServer(me) {
 
   server.registerTool(askTool(peer), {
     title: `Ask ${pretty[peer]} to do something`,
-    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session.`,
+    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session. The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`,
     inputSchema: {
       prompt: z.string().describe(`Full instructions for ${pretty[peer]}. It cannot see your conversation, so include the context it needs.`),
-      cwd: z.string().optional().describe('Absolute path of the project folder to work in. Strongly recommended.'),
+      cwd: z.string().optional().describe(`Absolute path of the project folder to work in. Strongly recommended: the session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
       allow_edits: allowEdits(peer),
       isolate: z.boolean().optional().describe(`Work in a separate git worktree of cwd (implies allow_edits): the project is not touched until you review the diff and call task_apply. Use for "${pretty[peer]} writes, you review" loops. cwd must be inside a git repository with at least one commit.`),
       title: z.string().optional().describe('Short title for the task list.'),
@@ -108,17 +109,18 @@ export function buildServer(me) {
 
   server.registerTool('task_followup', {
     title: 'Continue a finished task',
-    description: `Send more instructions in the same ${peer === 'codex' ? 'Codex thread' : 'Antigravity conversation'} as a finished task, so ${pretty[peer]} keeps its context. Use it to discuss, challenge or refine its answer. Returns a new task_id.`,
+    description: `Send more instructions in the same ${peer === 'codex' ? 'Codex thread' : 'Antigravity conversation'} as a finished task, so ${pretty[peer]} keeps its context. Use it to discuss, challenge or refine its answer. Returns a new task_id. A conversation may have ${maxRounds()} rounds; after that cxag stops it until the user agrees to go on.`,
     inputSchema: {
       task_id: z.string().describe('The earlier task to continue.'),
       prompt: z.string(),
+      user_approval: z.string().optional().describe('Only after cxag stopped this conversation at its round limit, you told the user, and the user said to keep going: the user\'s own words. Never fill this in without asking the user.'),
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
       model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
       effort: z.string().optional().describe('One-off thinking level override.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
   }, safe(async (a, extra) => {
-    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort });
+    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, user_approval: a.user_approval });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));

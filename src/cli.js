@@ -22,6 +22,9 @@ Models (each side remembers the model and thinking level the user chose)
   cxag models --for codex|antigravity                List models and thinking levels, and the current choice
   cxag model --for codex|antigravity <model|default> [--effort E]   Choose them
 
+Round limit (cxag stops a back-and-forth after this many rounds, so the user decides)
+  cxag rounds [N]                                    Show or set it (default 5)
+
 Mailbox
   cxag send --to codex|antigravity "message"
   cxag inbox --as codex|antigravity [--all]
@@ -197,6 +200,17 @@ export async function main(argv) {
       const agent = needAgent(values.for, '--for');
       setChoice(agent, { model: positionals[0], effort: values.effort });
       console.log(`Saved. ${agent} will now use: ${describeChoice(agent)}.`);
+      return;
+    }
+
+    case 'rounds': {
+      const { positionals } = opt({});
+      const { maxRounds, setMaxRounds } = await import('./tasks.js');
+      if (positionals[0] !== undefined) {
+        try { setMaxRounds(positionals[0]); } catch (e) { die(e.message); }
+        console.log(`Saved. A conversation between the agents now stops after ${maxRounds()} rounds and waits for you.`);
+      } else console.log(`A conversation between the agents stops after ${maxRounds()} rounds and waits for you. Change it: cxag rounds <N>`);
+      if (process.env.CXAG_MAX_ROUNDS) console.log(`(CXAG_MAX_ROUNDS=${process.env.CXAG_MAX_ROUNDS} is set and wins over the saved value.)`);
       return;
     }
 

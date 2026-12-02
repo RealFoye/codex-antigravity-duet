@@ -7,6 +7,7 @@ import { paths, ensureDir, codexBin } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin } from './agy.js';
+import { slugOfLabel } from './ag-app.js';
 
 const TTL_MS = 6 * 3600 * 1000;
 export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -48,17 +49,27 @@ export function codexModels(bin = codexBin()) {
 /** Slugs only, for quick membership checks. */
 export const codexCatalog = (bin) => codexModels(bin)?.map((m) => m.slug) || null;
 
-/** Antigravity models from `agy models` ("slug<TAB>Display name" lines). Null if unknown. */
+/**
+ * Antigravity models from `agy models` ("slug<TAB>Display name" lines). The display names
+ * are the Antigravity app's model labels, which is how a pick maps onto the app.
+ * Without agy, the app's own list (cached when a task last ran in the app). Null if unknown.
+ */
 export function agyModels() {
   const bin = agyBin();
-  if (!fs.existsSync(bin)) return null;
-  return cached('agy-models.json', bin, () => {
-    try {
-      const out = execFileSync(bin, ['models'], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
-      return out.split('\n').map((l) => l.split('\t')).filter((p) => p.length >= 2 && p[0].trim())
-        .map(([slug, name]) => ({ slug: slug.trim(), name: name.trim(), description: '', efforts: [], defaultEffort: null }));
-    } catch { return null; }
-  });
+  if (fs.existsSync(bin)) {
+    const models = cached('agy-models.json', bin, () => {
+      try {
+        const out = execFileSync(bin, ['models'], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
+        return out.split('\n').map((l) => l.split('\t')).filter((p) => p.length >= 2 && p[0].trim())
+          .map(([slug, name]) => ({ slug: slug.trim(), name: name.trim(), description: '', efforts: [], defaultEffort: null }));
+      } catch { return null; }
+    });
+    if (models?.length) return models;
+  }
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(paths.cxagHome, 'ag-app-models.json'), 'utf8'));
+    return c.models.map((m) => ({ slug: slugOfLabel(m.label), name: m.label, description: '', efforts: [], defaultEffort: null }));
+  } catch { return null; }
 }
 
 export const modelsFor = (agent) => (agent === 'codex' ? codexModels() : agyModels());

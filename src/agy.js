@@ -1,15 +1,19 @@
-// Antigravity side: run a task with the official Antigravity CLI in headless mode
-// (`agy -p ... --output-format stream-json`), in a background runner.
-// Headless runs never stop to ask for approval: read-only tasks use plan mode,
-// tasks allowed to edit use auto mode (commands run in Antigravity's sandbox).
+// Antigravity side, in a background runner. By default the task runs in the
+// Antigravity app (see ag-app.js), so the conversation appears in the app under the
+// project of the task's folder. If the app is not running, or its local server does
+// not work, it runs with the official Antigravity CLI in headless mode instead
+// (`agy -p ... --output-format stream-json`); those conversations are not shown in the app.
+// Neither way stops to ask for approval.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { which } from './paths.js';
+import { which, paths } from './paths.js';
 import { hub } from './hub.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp } from './ag-app.js';
+import { isReadOnlyCommand } from './readonly-cmd.js';
 
 const execFileP = promisify(execFile);
 const NAMES = { codex: 'Codex', user: 'the user' };
@@ -30,18 +34,26 @@ export async function agyVersion() {
 }
 
 export function notInstalledMessage() {
-  return `The Antigravity CLI (agy) is not installed. Install it with:\n  ${AGY_INSTALL}\nthen run \`agy\` once in a terminal to sign in.`;
+  return `The Antigravity app is not running and the Antigravity CLI (agy) is not installed. Open the Antigravity app, or install the CLI with:\n  ${AGY_INSTALL}\nthen run \`agy\` once in a terminal to sign in.`;
 }
 
-function frame(task) {
+function frame(task, { app = false } = {}) {
   const from = NAMES[task.from_agent] || task.from_agent;
-  return [
-    `[cxag task ${task.id}] This task was handed to you by ${from} through the cxag bridge.`,
-    // In plan mode, headless agy auto-denies terminal commands, and a denial ends the turn.
-    task.options.allow_edits ? '' : [
+  const readOnly = app
+    ? [
+      'This is a read-only task. Read the project with read_file and with commands that only read (ls, cat, grep, find, git log/diff/show).',
+      'Do not edit files. Commands that could change anything are declined automatically.',
+    ]
+    : [
+      // In plan mode, headless agy auto-denies terminal commands, and a denial ends the turn.
       'This is a read-only task. Read the project with your file tools (view_file, list_dir, grep_search, find_by_name).',
       'Do not run terminal commands and do not edit files: both are blocked here, and trying ends your turn without an answer.',
-    ].join('\n'),
+    ];
+  return [
+    `[cxag task ${task.id}] This task was handed to you by ${from} through the cxag bridge.`,
+    task.options.allow_edits ? '' : readOnly.join('\n'),
+    // In the app, this conversation can see the cxag tools too; handing the work on would only go in circles.
+    app ? 'Do the work yourself: do not hand this task, or parts of it, to Codex through the cxag tools.' : '',
     '',
     task.prompt,
     '',
@@ -69,11 +81,118 @@ export function buildAgyArgs(task) {
 const kindOf = (ev) => ev.event || ev.type;
 const payload = (ev) => (ev[kindOf(ev)] && typeof ev[kindOf(ev)] === 'object' ? ev[kindOf(ev)] : ev);
 
-/** Runs inside the detached runner process: execute agy and record the outcome. */
+/** Runs inside the detached runner process: in the Antigravity app if it is running, else with agy. */
 export async function runAgyTask(taskId) {
   const h = hub();
   const task = h.getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
+  const wanted = task.options.backend || process.env.CXAG_AG_BACKEND || 'auto';
+  if (wanted !== 'cli') {
+    const app = await appAvailable();
+    if (app) {
+      try {
+        return await runAgyAppTask(task, app);
+      } catch (e) {
+        // Fall back to agy only if nothing started in the app yet.
+        const now = h.getTask(taskId);
+        if (now.status === 'cancelled') return;
+        if (wanted === 'app' || now.external_id || !agyInstalled()) {
+          h.updateTask(taskId, { status: 'failed', error: `The Antigravity app could not run this task: ${e.message}` });
+          return;
+        }
+        h.updateTask(taskId, { meta: { app_error: e.message } });
+      }
+    } else if (wanted === 'app') {
+      h.updateTask(taskId, { status: 'failed', error: 'This conversation lives in the Antigravity app, which is not running. Open the Antigravity app and try again.' });
+      return;
+    }
+  }
+  if (!agyInstalled()) {
+    h.updateTask(taskId, { status: 'failed', error: notInstalledMessage() });
+    return;
+  }
+  return runAgyCliTask(h.getTask(taskId));
+}
+
+/** Short names for agy model slugs, which are the app's labels (e.g. "Gemini 4 Neon (High)"). */
+function agyNames() {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(paths.cxagHome, 'agy-models.json'), 'utf8'));
+    return Object.fromEntries((c.models || []).map((m) => [m.slug, m.name]));
+  } catch { return {}; }
+}
+
+async function runAgyAppTask(task, app) {
+  const h = hub();
+  const taskId = task.id;
+  const opts = task.options;
+  const workspace = workDir(task);
+  // Read-only tasks are tracked too: the app cannot stop file edits, so cxag reports any.
+  const tracker = beginChanges(task, { always: true });
+  // Always name a model: the app refuses to start a conversation without one
+  // ("plan model not specified"), so "default" means the app's default model.
+  let model = null;
+  let note = null;
+  let catalog = null;
+  try { catalog = await appModels(app); } catch { /* the conversation may still know its model */ }
+  if (catalog) {
+    const r = resolveAppModel(catalog, { slug: opts.model, effort: opts.effort }, agyNames());
+    model = r.model || catalog.default || catalog.models[0]?.model || null;
+    note = r.note;
+  }
+  h.updateTask(taskId, { meta: { runner_pid: process.pid, backend: 'app', model: opts.model || 'default', ...(note ? { model_note: note } : {}) } });
+
+  let cascadeId = opts.session_id || null;
+  const onTerm = async () => {
+    if (cascadeId) { try { await cancelInApp(app, cascadeId); } catch { /* best effort */ } }
+    process.exit(0);
+  };
+  process.once('SIGTERM', onTerm);
+  let out;
+  try {
+    out = await runInApp(app, {
+      cascadeId,
+      folder: task.cwd,
+      workspace,
+      text: opts.session_id ? task.prompt : frame(task, { app: true }),
+      title: `[${task.from_agent === 'user' ? 'cxag' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120),
+      allowEdits: Boolean(opts.allow_edits),
+      model,
+      approve: opts.allow_edits ? () => false : isReadOnlyCommand,
+      hooks: {
+        onStarted: ({ cascadeId: id, project }) => {
+          cascadeId = id;
+          h.updateTask(taskId, { external_id: id, ...(project ? { meta: { ag_project: project } } : {}) });
+        },
+        onProgress: (steps) => { if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } }); },
+      },
+    });
+  } finally {
+    process.removeListener('SIGTERM', onTerm);
+  }
+
+  if (h.getTask(taskId).status === 'cancelled') return;
+  const changes = finishChanges(task, tracker);
+  const blocked = out.declined.length
+    ? `\n\n[cxag declined ${out.declined.length} approval request(s) in the Antigravity app, because nobody is watching this ${opts.allow_edits ? '' : 'read-only '}task:]\n${out.declined.slice(-10).map((d) => `  ${d}`).join('\n')}`
+    : '';
+  const extra = note ? `\n\n[cxag: ${note}.]` : '';
+  if (out.response) {
+    h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes, meta: { steps: out.steps } });
+  } else {
+    h.updateTask(taskId, {
+      status: 'failed',
+      result: (blocked + changes).trim() || null,
+      error: out.error || 'The Antigravity app finished without an answer. Open the conversation in the app to see what happened.',
+      meta: { steps: out.steps },
+    });
+  }
+}
+
+/** With the agy CLI, headless: read-only tasks in plan mode, edit tasks in auto mode. */
+async function runAgyCliTask(task) {
+  const h = hub();
+  const taskId = task.id;
   const dir = jobDir(taskId);
   let final = null;
   let streamed = '';
@@ -85,7 +204,7 @@ export async function runAgyTask(taskId) {
     cwd: workDir(task),
     env: delegatedEnv(),
     eventsFile: path.join(dir, 'events.jsonl'),
-    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }),
+    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, backend: 'cli', mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }),
     onEvent: (ev) => {
       const body = payload(ev);
       const id = ev.conversation_id || body.conversation_id;

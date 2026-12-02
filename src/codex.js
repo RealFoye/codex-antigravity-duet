@@ -1,27 +1,35 @@
-// Codex side: run a task with the official `codex exec` CLI in a background runner.
+// Codex side: run a task in a background runner through `codex app-server`, the
+// interface the Codex app itself uses, so the thread shows up in the Codex app under
+// the project of the task's folder. Falls back to `codex exec` for a Codex CLI
+// without app-server.
 import fs from 'node:fs';
 import path from 'node:path';
 import { codexBin } from './paths.js';
 import { codexCatalog } from './models.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
+import { AppServer, ensureCodexProject } from './codex-appserver.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
 
 const NAMES = { antigravity: 'Antigravity', user: 'the user' };
 
-function frame(task) {
+/** How the task is framed for Codex: who sent it, what it may do, what to return. */
+function instructions(task) {
   const from = NAMES[task.from_agent] || task.from_agent;
   return [
     `[cxag task ${task.id}] This task was handed to you by ${from} through the cxag bridge.`,
     task.options.allow_edits ? '' : 'This is a read-only task: do not modify any files.',
-    '',
-    task.prompt,
-    '',
-    '---',
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 }
+
+function frame(task) {
+  return [instructions(task), '', task.prompt].join('\n');
+}
+
+/** The thread's name in the Codex app: who asked, and what. */
+export const threadName = (task) => `[${task.from_agent === 'user' ? 'cxag' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120);
 
 /**
  * The model for a run. The Codex app can offer models the CLI may not use with
@@ -37,28 +45,156 @@ export function pickModel(task) {
   return def && catalog.includes(def) ? undefined : catalog[0];
 }
 
-/** Build the codex argv for a task. Exported for tests. */
+/** A delegated Codex run must not hand work back through the bridge. */
+function bridgeInstalled() {
+  const cfg = readCodexConfig();
+  return Boolean(cfg.ok && cfg.data.mcp_servers?.cxag);
+}
+
+/** Runs inside the detached runner process. */
+export async function runCodexTask(taskId) {
+  const task = hub().getTask(taskId);
+  if (!task) throw new Error(`No task ${taskId}`);
+  const backend = task.options.backend || process.env.CXAG_CODEX_BACKEND || 'app-server';
+  if (backend === 'exec') return runCodexExec(task);
+  try {
+    return await runCodexAppServer(task);
+  } catch (e) {
+    if (!e.cxagFallback) throw e;
+    hub().updateTask(taskId, { meta: { app_server_error: e.message } });
+    return runCodexExec(task);
+  }
+}
+
+// ---- through codex app-server (the default) -----------------------------------------
+
+async function runCodexAppServer(task) {
+  const h = hub();
+  const taskId = task.id;
+  const dir = jobDir(taskId);
+  const opts = task.options;
+  const model = pickModel(task);
+  const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
+  const cwd = workDir(task);
+
+  let server;
+  try {
+    server = await AppServer.start(codexBin(), {
+      cwd,
+      env: delegatedEnv(),
+      eventsFile: path.join(dir, 'events.jsonl'),
+      onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'app-server' } }),
+    });
+  } catch (e) {
+    server?.close();
+    // A Codex CLI without app-server (or one that will not start it): use codex exec.
+    throw Object.assign(new Error(e.message), { cxagFallback: true });
+  }
+
+  const tracker = beginChanges(task);
+  let finalAnswer = '';
+  let lastAgentMessage = '';
+  let failure = '';
+  let steps = 0;
+  let threadId = opts.session_id || null;
+  let turnId = null;
+  let finish;
+  const finished = new Promise((r) => { finish = r; });
+  server.onNotification((m) => {
+    const p = m.params || {};
+    if (m.method === '__exit') { finish({ status: 'failed', error: { message: p.reason } }); return; }
+    if (threadId && p.threadId && p.threadId !== threadId) return;
+    if (m.method === 'item/completed') {
+      steps += 1;
+      const item = p.item || {};
+      if (item.type === 'agentMessage' && item.text) {
+        lastAgentMessage = item.text;
+        if (item.phase === 'final_answer') finalAnswer = item.text;
+      }
+      if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } });
+    } else if (m.method === 'error' && !p.willRetry) {
+      failure = p.error?.message || failure;
+    } else if (m.method === 'turn/completed' && (!turnId || p.turn?.id === turnId)) {
+      finish(p.turn || { status: 'completed' });
+    }
+  });
+  // On cancel, stop the turn cleanly so the thread in the Codex app ends as interrupted.
+  const onTerm = async () => {
+    if (threadId && turnId) { try { await server.request('turn/interrupt', { threadId, turnId }, 3000); } catch { /* best effort */ } }
+    server.close();
+    process.exit(0);
+  };
+  process.once('SIGTERM', onTerm);
+
+  let turn;
+  try {
+    const config = bridgeInstalled() ? { mcp_servers: { cxag: { enabled: false } } } : {};
+    const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
+    if (threadId) {
+      await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+      h.updateTask(taskId, { external_id: threadId });
+    } else {
+      // Put the thread in the Codex app project of the task's folder (the original
+      // folder for isolated tasks, whose worktree lives elsewhere).
+      const project = task.cwd ? await ensureCodexProject(server, task.cwd) : null;
+      const r = await server.request('thread/start', { ...common, ...(project ? { projectId: project.id } : {}) });
+      threadId = r.thread.id;
+      h.updateTask(taskId, { external_id: threadId, meta: { codex_project: project } });
+      try { await server.request('thread/name/set', { threadId, name: threadName(task) }, 15000); } catch { /* cosmetic */ }
+    }
+    const r = await server.request('turn/start', {
+      threadId,
+      input: [{ type: 'text', text: task.prompt }],
+      ...(opts.effort ? { effort: opts.effort } : {}),
+    });
+    turnId = r.turn?.id || null;
+    if (turnId) h.updateTask(taskId, { meta: { turn_id: turnId } });
+    turn = await finished;
+  } catch (e) {
+    turn = { status: 'failed', error: { message: e.message } };
+  } finally {
+    process.removeListener('SIGTERM', onTerm);
+    // Let a failing server's last stderr lines arrive before it is stopped.
+    if (turn?.status !== 'completed') await new Promise((r) => setTimeout(r, 150));
+    server.close();
+  }
+
+  if (h.getTask(taskId).status === 'cancelled') return;
+  const result = (finalAnswer || lastAgentMessage).trim();
+  const changes = finishChanges(task, tracker);
+  if (turn.status === 'completed' && !(failure && !result)) {
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps } });
+  } else {
+    const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
+    h.updateTask(taskId, {
+      status: 'failed',
+      result: (result || '') + changes || null,
+      error: [err, server.stderr.trim() && `stderr:\n${tail(server.stderr)}`].filter(Boolean).join('\n\n'),
+      meta: { steps },
+    });
+  }
+}
+
+// ---- through codex exec (fallback) --------------------------------------------------
+
+/** Build the codex exec argv for a task. Exported for tests. */
 export function buildCodexArgs(task, lastFile, model = task.options?.model) {
   const opts = task.options || {};
   const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
   const common = ['--json', '--skip-git-repo-check', '-o', lastFile];
   if (model) common.push('-m', model);
   if (opts.effort) common.push('-c', `model_reasoning_effort="${opts.effort}"`);
-  // A delegated Codex run must not hand work back through the bridge. Only override
-  // when the entry exists; a bare override would be an invalid server entry.
-  const cfg = readCodexConfig();
-  if (cfg.ok && cfg.data.mcp_servers?.cxag) common.push('-c', 'mcp_servers.cxag.enabled=false');
+  // Only override when the entry exists; a bare override would be an invalid server entry.
+  if (bridgeInstalled()) common.push('-c', 'mcp_servers.cxag.enabled=false');
   if (opts.session_id) {
     return ['exec', 'resume', opts.session_id, ...common, '-c', `sandbox_mode="${sandbox}"`, '-'];
   }
   return ['exec', ...common, '-s', sandbox, '-C', workDir(task), '-'];
 }
 
-/** Runs inside the detached runner process: execute codex and record the outcome. */
-export async function runCodexTask(taskId) {
+async function runCodexExec(task) {
   const h = hub();
-  const task = h.getTask(taskId);
-  if (!task) throw new Error(`No task ${taskId}`);
+  const taskId = task.id;
   const dir = jobDir(taskId);
   const lastFile = path.join(dir, 'last-message.txt');
   const model = pickModel(task);
@@ -73,7 +209,7 @@ export async function runCodexTask(taskId) {
     env: delegatedEnv(),
     input: isFollowUp ? task.prompt : frame(task),
     eventsFile: path.join(dir, 'events.jsonl'),
-    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin() } }),
+    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }),
     onEvent: (ev) => {
       if (ev.type === 'thread.started' && ev.thread_id) h.updateTask(taskId, { external_id: ev.thread_id });
       else if (ev.type === 'item.completed') {

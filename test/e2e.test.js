@@ -76,7 +76,7 @@ before(async () => {
   write('.gemini/config/skills/ag-skill/SKILL.md', '---\nname: ag-skill\ndescription: From Antigravity.\n---\n\nAG skill body.\n');
   write('.gemini/config/skills/demo-skill/SKILL.md', '---\nname: demo-skill\ndescription: AG has one too.\n---\n');
   write('.gemini/config/AGENTS.md', 'Prefer pnpm over npm.\n');
-  fs.mkdirSync(WORK, { recursive: true });
+  fs.mkdirSync(path.join(WORK, 'sub'), { recursive: true });
 
   process.env.HOME = HOME;
   process.env.CXAG_CODEX_BIN = FAKE_CODEX;
@@ -183,12 +183,18 @@ test('sync --apply writes both directions, and a second sync does not echo items
   assert.equal((read('.codex/AGENTS.md').match(/Prefer pnpm/g) || []).length, 1);
 });
 
-test('Codex tasks are read-only by default and run codex exec in the background', async () => {
+test('Codex tasks are read-only by default and run through codex app-server, in the Codex app project of their folder', async () => {
   const t = await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Review the README', cwd: WORK });
   assert.equal(t.status, 'running');
   const done = await tasks.waitFor(t.id, 20);
   assert.equal(done.status, 'done', done.error);
   assert.equal(done.external_id, 'fake-thread-1');
+  assert.equal(done.meta.backend, 'app-server');
+  assert.match(done.result, /approval=never/, 'nothing waits for a click');
+  assert.match(done.result, /name=\[Antigravity\] Review the README/, 'the thread is named after who asked');
+  assert.match(done.result, /project=proj-1/, 'a Codex project was created for the folder');
+  assert.match(done.result, /PROMPT<<Review the README>>/, 'the user-visible message is just the task');
+  assert.match(tasks.describe(done), /Shown in: the Codex app, project "proj"/);
   assert.match(done.result, /sandbox=read-only/);
   assert.match(done.result, /This is a read-only task: do not modify any files\./);
   assert.match(done.result, /model=cli-model/, 'config model "gpt-test" is not in the CLI catalog, so the first listed one is used');
@@ -196,6 +202,20 @@ test('Codex tasks are read-only by default and run codex exec in the background'
   assert.match(done.result, /noLoop=true/, 'delegated Codex has cxag switched off');
   assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
   assert.match(done.result, /\[cxag task t_[0-9a-f]+\] This task was handed to you by Antigravity/);
+  const again = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Once more', cwd: path.join(WORK, 'sub') })).id, 20);
+  assert.match(again.result, /project=proj-1/, 'a subfolder uses the existing project');
+});
+
+test('a Codex CLI without app-server falls back to codex exec', async () => {
+  process.env.FAKE_CODEX_NO_APPSERVER = '1';
+  try {
+    const done = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Old CLI', cwd: WORK })).id, 20);
+    assert.equal(done.status, 'done', done.error);
+    assert.equal(done.meta.backend, 'exec');
+    assert.match(done.meta.app_server_error, /app-server/);
+    assert.match(done.result, /This is a read-only task: do not modify any files\./);
+    assert.match(tasks.describe(done), /Shown in: not in the Codex app/);
+  } finally { delete process.env.FAKE_CODEX_NO_APPSERVER; }
 });
 
 test('allow_edits lets Codex write, and follow-ups resume the same thread with the same access', async () => {
@@ -212,6 +232,48 @@ test('allow_edits lets Codex write, and follow-ups resume the same thread with t
   assert.match(fd.result, /model=cli-model/, 'follow-up keeps the model');
   assert.match(fd.result, /PROMPT<<Now add tests>>/, 'follow-ups send just the new message');
   assert.equal(fd.parent_id, t.id);
+});
+
+test('a back-and-forth stops at the round limit until the user agrees to go on', async () => {
+  process.env.CXAG_MAX_ROUNDS = '3';
+  try {
+    let t = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Write it', cwd: WORK })).id, 20);
+    assert.match(tasks.describe(t), /Round: 1 of 3 in this conversation/);
+    for (const n of [2, 3]) {
+      t = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: `Redo ${n}` })).id, 20);
+      assert.equal(t.status, 'done', t.error);
+      assert.match(tasks.describe(t), new RegExp(`Round: ${n} of 3`));
+    }
+    assert.match(tasks.describe(t), /That was the last round allowed \(3\)\. Do not send another task_followup now/);
+
+    await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4' }),
+      /Stopped by cxag: this conversation with Codex has had 3 rounds[\s\S]*Do not continue it another way[\s\S]*user_approval/);
+    await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '  ' }), /Stopped by cxag/);
+
+    const more = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '继续，再改两轮' })).id, 20);
+    assert.equal(more.status, 'done', more.error);
+    assert.equal(more.meta.more_rounds.user_said, '继续，再改两轮');
+    assert.match(tasks.describe(more), /Round: 4 of 6 in this conversation \(the user allowed more after round 3\)/);
+    assert.doesNotMatch(tasks.describe(more), /last round allowed/);
+    const next = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: more.id, prompt: 'Redo 5' })).id, 20);
+    assert.match(tasks.describe(next), /Round: 5 of 6/, 'the approval carries over to later rounds');
+
+    // The user following up from the terminal is never stopped.
+    let u = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Other work', cwd: WORK })).id, 20);
+    for (const n of [2, 3, 4]) u = await tasks.waitFor((await tasks.followUp({ from: 'user', taskId: u.id, prompt: `More ${n}` })).id, 20);
+    assert.equal(u.status, 'done', u.error);
+    assert.match(tasks.describe(u), /Round: 4 of 6/);
+  } finally {
+    delete process.env.CXAG_MAX_ROUNDS;
+  }
+});
+
+test('the round limit can be changed, and status shows it', () => {
+  assert.match(cli('rounds'), /stops after 5 rounds/);
+  assert.match(cli('rounds', '8'), /now stops after 8 rounds/);
+  assert.match(cli('status'), /Round limit: 8 rounds per conversation/);
+  assert.throws(() => execFileSync(process.execPath, [CLI, 'rounds', '0'], { env, encoding: 'utf8', stdio: 'pipe' }), /from 1 to 50/);
+  cli('rounds', '5');
 });
 
 test('a failing Codex run is reported as failed with its error', async () => {
@@ -305,6 +367,9 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     assert.match(textOf(q), /codex → antigravity — DONE/);
     assert.match(textOf(q), /mode=plan/);
     const id = textOf(q).match(/Task (t_[0-9a-f]+)/)[1];
+    const fuTool = (await cx.listTools()).tools.find((t) => t.name === 'task_followup');
+    assert.ok(fuTool.inputSchema.properties.user_approval, 'task_followup can carry the user\'s OK to go past the round limit');
+    assert.match(fuTool.description, /may have 5 rounds/);
     const fu = await cx.callTool({ name: 'task_followup', arguments: { task_id: id, prompt: 'I disagree: why?', wait_seconds: 20 } });
     assert.match(textOf(fu), /resumed=true/);
     assert.match(textOf(fu), new RegExp(`Follows up: ${id}`));

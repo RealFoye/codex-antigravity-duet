@@ -4,9 +4,11 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，cxag 在后台用官方 `codex exec` 跑，结果自动回到 Antigravity。 |
-| **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，cxag 在后台用官方 Antigravity 命令行 `agy -p` 跑，结果自动回到 Codex。 |
+| **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，cxag 在后台开一个 Codex 对话去做，结果自动回到 Antigravity。 |
+| **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，cxag 让 Antigravity App 开一个对话去做，结果自动回到 Codex。 |
+| **两边 App 里都看得到** | 在 Codex 的 111 项目里派活给 Antigravity，Antigravity App 的 111 项目里就会出现这个对话（反过来也一样）；你可以点进去看全过程、接着聊。对方 App 里还没有这个文件夹的项目时，自动新建一个。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
+| **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
 | **派活 + 审查 + 打回重做** | 一方让另一方在独立的 git 工作副本里写代码，拿回改动对比（diff）审查；不满意就打回，在同一个副本、同一个会话里重做；满意了再一键合进项目。 |
 | **选模型和思考等级** | 第一次派活时列出对方能用的模型和思考等级让你选，之后记住；想换随时说。 |
 | **信箱** | 两个 agent 之间留言，不带任务。 |
@@ -14,16 +16,22 @@
 
 特点：
 
-- **只用官方命令行**：`codex exec` 和 `agy -p`，不碰任何登录凭证，不调用私有接口。
-- **不用来回点同意**：后台运行的任务不会弹窗。只读任务直接放行，需要批准的操作按对方工具的策略自动处理；Codex 里调用 cxag 的工具也不再每次询问。
+- **不碰登录凭证**：Codex 用官方的 `codex app-server` 接口（Codex App 和 VS Code 插件用的就是它）；Antigravity 用 App 在本机给自己的客户端开放的接口。后者不是公开文档里的接口，Antigravity 升级后可能变化；它失效或 App 没开时，cxag 自动改用官方命令行 `agy -p`（这时对话不会出现在 App 里）。
+- **不用来回点同意**：派出去的任务没人盯着，所以不会停下来等你点：
+  - Codex：只读任务用只读沙箱，可改任务用 workspace-write 沙箱，不弹审批。
+  - Antigravity，可改任务：用 App 的「自动」权限档，安全的操作由 Antigravity 自己的策略放行，还要问人的一律自动拒绝。
+  - Antigravity，只读任务：每条命令都先问，cxag 只批准明确只读的命令（`ls`、`cat`、`grep`、`find`、`git log/diff/show` 等），其余一律拒绝，结果里会列出被拒绝了什么。
+  - Codex 里调用 cxag 的工具也不再每次询问。
 - **默认只读**：只有你说了「可以改文件」，对方才会改。每个改文件的任务都会附上它到底改了哪些文件和 diff（不会把你自己没提交的改动算到它头上）。
 - **任务不会丢**：每个任务由独立的后台进程执行、结果写进本地数据库。MCP 调用超时或对话关掉都不影响。
-- **防止互相踢皮球**：被派出去的会话不能再把任务派回来。
+- **防止互相踢皮球、无限循环**：
+  - 被派出去的会话不能再派活：Codex 那边直接关掉了 cxag；Antigravity App 里的对话想调用 cxag 的工具，会被 cxag 自动拒绝。即使你在 App 里把 cxag 设成了「总是允许」，cxag 也能认出调用来自它派出的对话并拒绝。
+  - 同一个会话来回最多 5 轮（`cxag rounds <N>` 可改），到了就停，agent 必须先向你汇报、问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `cxag followup` 不受限制。
 - **处理版本和模型不一致**：自动选用机器上版本最新的 Codex（包括桌面 App 自带的那份），所以桌面端能用的高级模型这里也能用。
 
 ## 安装
 
-需要：Node 22.13+、Codex（命令行或 Codex.app）、Antigravity，以及 Antigravity 官方命令行 `agy`。
+需要：Node 22.13+、Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。
 
 1. 安装依赖：
 
@@ -31,7 +39,7 @@
 npm install
 ```
 
-2. 安装 Antigravity 官方命令行（只有 Codex → Antigravity 方向需要）：
+2. （可选）安装 Antigravity 官方命令行，App 没开时用它兜底：
 
 ```bash
 curl -fsSL https://antigravity.google/cli/install.sh | bash
@@ -76,7 +84,7 @@ node bin/cxag.js status
 | --- | --- |
 | `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改 |
 | `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
-| `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论 |
+| `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
 | `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
 | `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认） |
 | `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
@@ -127,6 +135,7 @@ cxag followup <id> [--allow-edits] "追加内容"
 cxag apply <id>                把隔离任务的改动合进项目
 cxag discard <id>              丢弃隔离任务的改动
 cxag cancel <id>
+cxag rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
 cxag send --to codex "留言"
 cxag inbox --as antigravity
 ```
@@ -173,18 +182,23 @@ node bin/cxag.js uninstall
                           │                        │
                           └───── ~/.cxag/hub.db ───┘   (SQLite：任务 + 信箱)
                                     │       │
-   交给 Codex：后台进程跑 codex exec ─┘       └─ 交给 Antigravity：后台进程跑 agy -p
-   （只读 = read-only 沙箱，可改 = workspace-write）     （只读 = plan 模式，可改 = auto 模式）
+   交给 Codex：后台进程 ── codex app-server ─┘       └─ 交给 Antigravity：后台进程 ── Antigravity App
+   对话出现在 Codex App 的对应项目里                       对话出现在 Antigravity App 的对应项目里
+   （只读 = read-only 沙箱，可改 = workspace-write）       （App 没开时改用 agy -p，不在 App 里显示）
 ```
 
 - 两边互相只传两样东西：**交过去的要求**和**对方的最终回答**。不看对方的日志或聊天记录；完整过程日志留在 `~/.cxag/jobs/<task_id>/`，出问题时排查用。
-- 多轮讨论用对方自己的「继续会话」功能（`codex exec resume` / `agy --conversation`），上下文由对方自己保存。
+- 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存；在 App 里也能看到每一轮。
+- 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
 - 每边同时最多 4 个进行中的任务。
 
 ## 注意事项
 
-- **Antigravity 侧的任务不会出现在 App 的对话列表里**：它们由 `agy` 命令行在后台跑，结果回到 Codex。
-- **Antigravity 只读任务不能跑终端命令**：后台的 plan 模式会自动拒绝终端命令，所以 cxag 让它用自带的看文件 / 搜索工具读项目。需要跑命令（比如跑测试）时，用可改文件或隔离模式，命令在 Antigravity 的沙箱里执行。
+- **Antigravity App 要开着**：任务才会出现在 App 里。App 没开时，新任务改用 `agy` 命令行在后台跑（不在 App 里显示）；已经在 App 里的对话要接着聊，需要先打开 App。`cxag status` 会显示 App 是否在运行。
+- **Antigravity 只读任务的边界**：App 能拦住命令，但拦不住它在项目文件夹里直接改文件。所以只读任务开始前 cxag 会记下项目状态，结束后如果发现文件被改了，结果里会明确警告，并附上 diff 和一条能精确撤销的 `git apply -R` 命令（项目需要是 git 仓库）。
+- **在 App 里的 Antigravity 对话也能看到 cxag 的工具**：因为 App 对所有对话共用一个 cxag。cxag 派出去的对话一旦调用 cxag 的工具，会被自动拒绝，并告诉它自己把活干完。
+- **轮数上限的边界**：上限防的是 agent 自己没完没了地追问。到上限后 agent 应当停下来问你；如果它硬要开一个新任务绕过去，cxag 拦不住（规则里明确禁止了）。单个任务内部跑多久、用多少 token，由 Codex / Antigravity 自己控制。
+- **想固定走某一种方式**：环境变量 `CXAG_AG_BACKEND=cli` 让 Antigravity 任务总用 `agy` 命令行；`CXAG_CODEX_BACKEND=exec` 让 Codex 任务改用 `codex exec`（这样不会出现在 Codex App 里）。Codex 命令行太旧、没有 app-server 时，cxag 会自动改用 `codex exec`。
 - **合进项目后想撤销**：`task_apply` 的返回里有一条 `git apply -R <补丁>` 命令，能精确撤掉这次合入的改动。
 - **Codex 版本和模型**：能用哪些模型取决于 Codex 客户端的版本，新模型（如 `gpt-6.2-*`）需要新版本。cxag 会在终端的 `codex`、Codex.app 自带的、ChatGPT.app 自带的（桌面端 Codex 用的就是它）这几个里自动挑版本最新的那个。终端里的 `codex` 太旧的话，可以用 `codex update` 升级。指定了当前版本用不了的模型时，派活当场被拒绝并列出能用的模型；没指定模型而配置里的默认模型用不了时，自动换成能用的。想固定用哪个 codex，设环境变量 `CXAG_CODEX_BIN`。
 - **「Codex 想访问文稿」弹窗**：这是 Codex 读取它自己的配置（里面登记了 `~/Documents` 下的项目）时 macOS 弹的，cxag 不读这个文件夹。
@@ -214,4 +228,4 @@ node bin/cxag.js uninstall
 npm test
 ```
 
-测试用临时 HOME、假的 `codex` 和假的 `agy`，不碰你的真实配置。
+测试用临时 HOME、假的 `codex`（含 app-server）、假的 `agy` 和假的 Antigravity App 本机服务，不碰你的真实配置。

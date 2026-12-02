@@ -1,6 +1,6 @@
 {
   "name": "cxag",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Connect OpenAI Codex and Google Antigravity: two-way task delegation, a shared mailbox, and config sync.",
   "type": "module",
   "bin": {

@@ -8,6 +8,8 @@ import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
 import { describeChoice } from './models.js';
+import { findApp } from './ag-app.js';
+import { maxRounds } from './tasks.js';
 
 const execFileP = promisify(execFile);
 
@@ -29,6 +31,7 @@ export async function antigravityInfo() {
     cliInstalled: installed,
     cliVersion: installed ? await agyVersion() : null,
     pluginInstalled: fs.existsSync(path.join(paths.agPluginDir, 'plugin.json')),
+    app: findApp(),
   };
 }
 
@@ -42,11 +45,13 @@ export async function statusReport({ me } = {}) {
     `  ${mark(cx.bridgeInstalled)}cxag MCP server in ${paths.codexConfig}${cx.configError ? ` (${cx.configError})` : ''}`,
     `     Model for tasks: ${describeChoice('codex')}`,
     'Antigravity',
+    `  ${mark(ag.app)}App: ${ag.app ? `running${ag.app.version ? ` (${ag.app.version})` : ''}; tasks for Antigravity run in the app, in the project of their folder` : 'not running; tasks for Antigravity use the agy CLI and do not show up in the app'}`,
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,
     `  ${mark(ag.pluginInstalled)}cxag plugin in ${paths.agPluginDir}`,
     `     Model for tasks: ${describeChoice('antigravity')}`,
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
+    `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (cxag rounds <N> to change)`,
     `  Unread messages for Codex: ${h.unreadCount('codex')}, for Antigravity: ${h.unreadCount('antigravity')}`,
     `  Database: ${paths.hubDb}`,
   ];

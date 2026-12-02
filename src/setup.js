@@ -35,6 +35,8 @@ export function bridgeAntigravityDef() {
       ...(process.env.CXAG_CODEX_BIN ? { CXAG_CODEX_BIN: process.env.CXAG_CODEX_BIN } : {}),
       ...(process.env.CXAG_AGY_BIN ? { CXAG_AGY_BIN: process.env.CXAG_AGY_BIN } : {}),
       ...(process.env.CXAG_CODEX_MODEL ? { CXAG_CODEX_MODEL: process.env.CXAG_CODEX_MODEL } : {}),
+      ...(process.env.CXAG_AG_BACKEND ? { CXAG_AG_BACKEND: process.env.CXAG_AG_BACKEND } : {}),
+      ...(process.env.CXAG_CODEX_BACKEND ? { CXAG_CODEX_BACKEND: process.env.CXAG_CODEX_BACKEND } : {}),
     },
   };
 }
@@ -52,6 +54,8 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   "let Codex…"), use the \`ask_codex\` tool with the project folder as \`cwd\`, then \`task_wait\` for the result.
   Do not run the \`codex\` command-line tool yourself: it may be an outdated version, and its result is not tracked.
 - Codex works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
+- The task appears as its own thread in the Codex app, in the project of \`cwd\` (created if missing), so the user
+  can open it there, watch it and continue it. Tell the user so when you hand something over.
 - Models: the first \`ask_codex\` lists Codex's models and thinking levels instead of starting. Show them to the
   user, let the user choose, save it with \`set_codex_model\`, then ask again. When the user wants another model or
   thinking level later ("换成 gpt-6.2-sol", "思考等级调高"), call \`set_codex_model\`; \`codex_models\` lists them.
@@ -61,6 +65,10 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   separate git worktree and the result includes the diff. Review it yourself; if it is not good, send concrete
   changes with \`task_followup\` (same worktree, Codex redoes it); repeat until it is good, then \`task_apply\`
   brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted and why.
+- Round limit: one conversation with Codex (a task and its follow-ups) may have a few rounds (5 by default).
+  Then cxag refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to keep going.
+  Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words. Never start a
+  new task to get around the limit.
 - If a prompt starts with \`[cxag task <id>]\`, Codex handed that task to you: do it; your final answer is
   returned to Codex automatically. Never hand such a task back to Codex.
 - \`read_inbox\` shows notes Codex left for you; \`send_message\` leaves one for Codex.
@@ -75,6 +83,9 @@ The user does not need to say "cxag".
   "let Antigravity…"), use the \`ask_antigravity\` tool with the project folder as \`cwd\`, then \`task_wait\` for
   the result. Do not run the \`agy\` CLI or drive the Antigravity app yourself.
 - Antigravity works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
+- When the Antigravity app is running, the task appears as its own conversation in the app, in the project of
+  \`cwd\` (created if missing), so the user can open it there, watch it and continue it. Tell the user so when you
+  hand something over. (If the app is closed, it runs with the agy CLI instead and is not shown in the app.)
 - Models: the first \`ask_antigravity\` lists Antigravity's models and thinking levels instead of starting. Show them
   to the user, let the user choose, save it with \`set_antigravity_model\`, then ask again. When the user wants another
   model or thinking level later, call \`set_antigravity_model\`; \`antigravity_models\` lists them.
@@ -84,6 +95,10 @@ The user does not need to say "cxag".
   Antigravity works in a separate git worktree and the result includes the diff. Review it yourself; if it is not
   good, send concrete changes with \`task_followup\` (same worktree, Antigravity redoes it); repeat until it is good,
   then \`task_apply\` brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted.
+- Round limit: one conversation with Antigravity (a task and its follow-ups) may have a few rounds (5 by
+  default). Then cxag refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to
+  keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
+  Never start a new task to get around the limit.
 - If a prompt starts with \`[cxag task <id>]\`, Antigravity handed that task to you; your final message is
   returned to it automatically, so make it a complete report.
 - \`read_inbox\` shows notes Antigravity left for you; \`send_message\` leaves one for Antigravity.`;
@@ -221,7 +236,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'cxag',
     displayName: 'Codex bridge (cxag)',
-    version: '0.2.0',
+    version: '0.3.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 

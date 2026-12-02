@@ -28,9 +28,12 @@ export function workDir(task) {
 
 const INLINE_DIFF_LIMIT = 15000;
 
-/** Call before the agent runs. Returns what finishChanges needs. */
-export function beginChanges(task) {
-  if (!task.options.allow_edits) return null;
+/**
+ * Call before the agent runs. Returns what finishChanges needs. Read-only tasks are
+ * only tracked with `always` (for an agent that cannot be stopped from editing).
+ */
+export function beginChanges(task, { always = false } = {}) {
+  if (!task.options.allow_edits && !always) return null;
   if (task.meta.worktree) return { worktree: task.meta.worktree };
   try { return { snap: snapshot(workDir(task)) }; } catch { return { snap: null }; }
 }
@@ -38,31 +41,38 @@ export function beginChanges(task) {
 /** Call after the agent ran. Saves the diff and returns a block to append to the result. */
 export function finishChanges(task, tracker) {
   if (!tracker) return '';
+  const readOnly = !task.options.allow_edits;
   let changes;
   try {
     if (tracker.worktree) changes = worktreeChanges(tracker.worktree);
     else if (tracker.snap) changes = changesSince(tracker.snap);
+    else if (readOnly) return '';
     else return '\n\n---\n[cxag] This folder is not a git repository (or has no commits), so cxag could not list the changes; rely on the report above.';
   } catch (e) {
-    return `\n\n---\n[cxag] Could not collect the changes: ${e.message}`;
+    return readOnly ? '' : `\n\n---\n[cxag] Could not collect the changes: ${e.message}`;
   }
   const where = tracker.worktree
     ? `in an isolated worktree, NOT yet applied to ${tracker.worktree.root}`
     : `already in ${tracker.snap.root}`;
-  if (!changes.diff.trim()) return `\n\n---\n[cxag] No file changes (${where}).`;
+  if (!changes.diff.trim()) return readOnly ? '' : `\n\n---\n[cxag] No file changes (${where}).`;
   const file = path.join(jobDir(task.id), 'changes.diff');
   fs.writeFileSync(file, changes.diff);
   const lines = [
     '', '', '---',
-    `[cxag] Files changed by this task (${where}):`,
+    readOnly
+      ? `[cxag] WARNING: this was a read-only task, but these files changed while it ran (${where}):`
+      : `[cxag] Files changed by this task (${where}):`,
     ...changes.files.map((f) => `  ${f}`),
     `Full diff: ${file}`,
   ];
+  if (readOnly && tracker.snap) lines.push(`To undo exactly these changes: git -C "${tracker.snap.root}" apply -R "${file}"`);
   if (changes.diff.length <= INLINE_DIFF_LIMIT) lines.push('```diff', changes.diff.trimEnd(), '```');
   else lines.push(`(The diff is ${Math.round(changes.diff.length / 1024)} KB; read the file above to review it.)`);
-  lines.push(tracker.worktree
-    ? `Next: review it, then task_apply to bring it into the project, task_followup to ask for a redo, or task_discard to drop it.`
-    : 'Next: review it; use task_followup to ask for changes.');
+  if (!readOnly) {
+    lines.push(tracker.worktree
+      ? `Next: review it, then task_apply to bring it into the project, task_followup to ask for a redo, or task_discard to drop it.`
+      : 'Next: review it; use task_followup to ask for changes.');
+  }
   return lines.join('\n');
 }
 
@@ -110,10 +120,13 @@ export function refreshRunnerTask(task) {
 }
 
 export function cancelRunnerTask(task) {
-  for (const pid of [task.meta.child_pid, task.meta.runner_pid]) {
+  // Record the cancel first, so a runner that notices its child dying cannot report a failure over it.
+  const cancelled = hub().updateTask(task.id, { status: 'cancelled', error: 'Cancelled.' });
+  // The runner first: it stops the turn in the app (Codex turn / Antigravity conversation) where it can.
+  for (const pid of [task.meta.runner_pid, task.meta.child_pid]) {
     if (isAlive(pid)) { try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
   }
-  return hub().updateTask(task.id, { status: 'cancelled', error: 'Cancelled.' });
+  return cancelled;
 }
 
 /**
