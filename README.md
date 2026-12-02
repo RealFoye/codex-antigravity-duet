@@ -1,6 +1,6 @@
 # cxag：把 Codex 和 Antigravity 连起来
 
-`cxag` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。
+`cxag` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。派出去的活在两边的 App 里都能看到、能接着聊。
 
 | 功能 | 说明 |
 | --- | --- |
@@ -66,6 +66,21 @@ node bin/cxag.js status
 ```
 
 想在任意目录直接用 `cxag` 命令，可以 `npm link`。
+
+## 更新
+
+拉取新版本后：
+
+```bash
+git pull
+npm install
+node bin/cxag.js install
+```
+
+`install` 可以重复运行，它会把两边的 cxag 规则刷新成新版本的写法，你自己的配置不动。然后：
+
+- Antigravity：在 MCP Servers 里重启 cxag（或者重启 App），新代码才会生效。
+- Codex：新开一个对话。
 
 ## 在 agent 里怎么用
 
@@ -187,7 +202,7 @@ node bin/cxag.js uninstall
    （只读 = read-only 沙箱，可改 = workspace-write）       （App 没开时改用 agy -p，不在 App 里显示）
 ```
 
-- 两边互相只传两样东西：**交过去的要求**和**对方的最终回答**。不看对方的日志或聊天记录；完整过程日志留在 `~/.cxag/jobs/<task_id>/`，出问题时排查用。
+- 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.cxag/jobs/<task_id>/`。cxag 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
 - 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存；在 App 里也能看到每一轮。
 - 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
 - 每边同时最多 4 个进行中的任务。
@@ -207,8 +222,9 @@ node bin/cxag.js uninstall
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.cxag/hub.db` | 任务和信箱 |
-| `~/.cxag/jobs/<task_id>/` | 每个任务的事件日志、最终回复 |
+| `~/.cxag/hub.db` | 任务、信箱，以及你的选择（两边的模型、轮数上限） |
+| `~/.cxag/jobs/<task_id>/` | 每个任务的事件日志、改动的 diff；隔离任务的 git 副本也放在这里 |
+| `~/.cxag/*-models.json` | 两边模型列表的缓存 |
 | `~/.cxag/state.json` | cxag 装了 / 同步了什么（卸载靠它） |
 | `~/.cxag/backups/` | 每次改 `config.toml` 前的备份 |
 
