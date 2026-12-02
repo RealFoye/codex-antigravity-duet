@@ -4,6 +4,8 @@
 
 `duet` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。派出去的活在两边的 App 里都能看到、能接着聊。
 
+可以在 Antigravity 里调用 Codex，也可以在 Codex 里调用 Antigravity：请对方给第二意见、让一方审查另一方写的代码，或者把整个任务交出去。可以把它理解成 Codex 和 Antigravity 之间的桥（bridge）：一个 MCP 插件，把 OpenAI Codex（App 或命令行）和 Google Antigravity（App，可用 Gemini 等模型；或它的命令行 `agy`）连起来。
+
 > 非官方项目，与 OpenAI、Google 无关。Codex 和 Antigravity 是各自公司的产品名。
 
 | 功能 | 说明 |

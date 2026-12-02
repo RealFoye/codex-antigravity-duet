@@ -4,6 +4,8 @@
 
 `duet` is a small local tool that lets two AI coding agents, OpenAI Codex and Google Antigravity, hand tasks to each other, discuss, leave each other notes, and share config. It is an MCP server installed on both sides. Work one agent hands to the other shows up in both apps, where you can open it and keep chatting.
 
+Use it to call Codex from Antigravity, or Antigravity from Codex: get a second opinion, have one agent review the other's code, or delegate a whole task. Think of it as a Codex–Antigravity bridge: one MCP plugin that connects the OpenAI Codex app or CLI with the Google Antigravity app (Gemini and the other models it offers) or its CLI, `agy`.
+
 > Unofficial project, not affiliated with OpenAI or Google. Codex and Antigravity are their respective companies' products.
 
 | Feature | What it does |
