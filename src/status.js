@@ -1,4 +1,4 @@
-// `cxag status` and the bridge_status tool.
+// `duet status` and the bridge_status tool.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -22,7 +22,7 @@ export async function codexInfo() {
     version = stdout.trim();
   } catch (e) { error = e.code === 'ENOENT' ? `codex not found (${bin})` : e.message.split('\n')[0]; }
   const cfg = readCodexConfig();
-  return { bin, version, error, bridgeInstalled: Boolean(cfg.data?.mcp_servers?.cxag), configError: cfg.ok ? null : cfg.error };
+  return { bin, version, error, bridgeInstalled: Boolean(cfg.data?.mcp_servers?.duet), configError: cfg.ok ? null : cfg.error };
 }
 
 export async function antigravityInfo() {
@@ -42,16 +42,16 @@ export async function statusReport({ me } = {}) {
   const lines = [
     'Codex',
     `  ${mark(cx.version)}CLI: ${cx.version ? `${cx.version} (${cx.bin})` : cx.error}`,
-    `  ${mark(cx.bridgeInstalled)}cxag MCP server in ${paths.codexConfig}${cx.configError ? ` (${cx.configError})` : ''}`,
+    `  ${mark(cx.bridgeInstalled)}duet MCP server in ${paths.codexConfig}${cx.configError ? ` (${cx.configError})` : ''}`,
     `     Model for tasks: ${describeChoice('codex')}`,
     'Antigravity',
     `  ${mark(ag.app)}App: ${ag.app ? `running${ag.app.version ? ` (${ag.app.version})` : ''}; tasks for Antigravity run in the app, in the project of their folder` : 'not running; tasks for Antigravity use the agy CLI and do not show up in the app'}`,
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,
-    `  ${mark(ag.pluginInstalled)}cxag plugin in ${paths.agPluginDir}`,
+    `  ${mark(ag.pluginInstalled)}duet plugin in ${paths.agPluginDir}`,
     `     Model for tasks: ${describeChoice('antigravity')}`,
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
-    `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (cxag rounds <N> to change)`,
+    `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (duet rounds <N> to change)`,
     `  Unread messages for Codex: ${h.unreadCount('codex')}, for Antigravity: ${h.unreadCount('antigravity')}`,
     `  Database: ${paths.hubDb}`,
   ];

@@ -9,16 +9,16 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(ROOT, 'bin', 'cxag.js');
+const CLI = path.join(ROOT, 'bin', 'duet.js');
 const FAKE_CODEX = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
 
 function roundTrip(original) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-md-'));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-md-'));
   const file = path.join(home, '.codex', 'AGENTS.md');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "x"\n');
   if (original !== null) fs.writeFileSync(file, original);
-  const env = { ...process.env, HOME: home, CXAG_CODEX_BIN: FAKE_CODEX };
+  const env = { ...process.env, HOME: home, DUET_CODEX_BIN: FAKE_CODEX };
   delete env.CODEX_HOME;
   const run = (...a) => execFileSync(process.execPath, [CLI, ...a], { env, encoding: 'utf8' });
   run('install');
@@ -33,7 +33,7 @@ function roundTrip(original) {
 
 test('AGENTS.md that did not exist is removed again', () => {
   const r = roundTrip(null);
-  assert.match(r.installed, /^<!-- >>> cxag managed block/);
+  assert.match(r.installed, /^<!-- >>> duet managed block/);
   assert.match(r.installed, /ask_antigravity/);
   assert.equal(r.after, null);
 });

@@ -47,21 +47,21 @@ export function finishChanges(task, tracker) {
     if (tracker.worktree) changes = worktreeChanges(tracker.worktree);
     else if (tracker.snap) changes = changesSince(tracker.snap);
     else if (readOnly) return '';
-    else return '\n\n---\n[cxag] This folder is not a git repository (or has no commits), so cxag could not list the changes; rely on the report above.';
+    else return '\n\n---\n[duet] This folder is not a git repository (or has no commits), so duet could not list the changes; rely on the report above.';
   } catch (e) {
-    return readOnly ? '' : `\n\n---\n[cxag] Could not collect the changes: ${e.message}`;
+    return readOnly ? '' : `\n\n---\n[duet] Could not collect the changes: ${e.message}`;
   }
   const where = tracker.worktree
     ? `in an isolated worktree, NOT yet applied to ${tracker.worktree.root}`
     : `already in ${tracker.snap.root}`;
-  if (!changes.diff.trim()) return readOnly ? '' : `\n\n---\n[cxag] No file changes (${where}).`;
+  if (!changes.diff.trim()) return readOnly ? '' : `\n\n---\n[duet] No file changes (${where}).`;
   const file = path.join(jobDir(task.id), 'changes.diff');
   fs.writeFileSync(file, changes.diff);
   const lines = [
     '', '', '---',
     readOnly
-      ? `[cxag] WARNING: this was a read-only task, but these files changed while it ran (${where}):`
-      : `[cxag] Files changed by this task (${where}):`,
+      ? `[duet] WARNING: this was a read-only task, but these files changed while it ran (${where}):`
+      : `[duet] Files changed by this task (${where}):`,
     ...changes.files.map((f) => `  ${f}`),
     `Full diff: ${file}`,
   ];
@@ -82,14 +82,14 @@ export function isAlive(pid) {
 }
 
 /**
- * Environment for a delegated agent. CXAG_DELEGATED tells any cxag MCP server
+ * Environment for a delegated agent. DUET_DELEGATED tells any duet MCP server
  * started inside it to refuse handing work on, so two agents can't ping-pong.
  */
 export function delegatedEnv() {
-  return { ...process.env, CXAG_DELEGATED: '1' };
+  return { ...process.env, DUET_DELEGATED: '1' };
 }
 
-/** Launch `cxag <subcommand> <task id>` detached. Returns immediately. */
+/** Launch `duet <subcommand> <task id>` detached. Returns immediately. */
 export function startRunner(task, subcommand) {
   const dir = jobDir(task.id);
   const log = fs.openSync(path.join(dir, 'runner.log'), 'a');
@@ -108,8 +108,8 @@ export function refreshRunnerTask(task) {
   if (task.status !== 'running') return task;
   const pid = task.meta.runner_pid;
   if (!pid) {
-    // Started by cxag 0.1 (which drove the Antigravity app directly); nothing will ever finish it.
-    return hub().updateTask(task.id, { status: 'failed', error: 'Started by an older cxag version that is no longer supported. Run the task again.' });
+    // Started by duet 0.1 (which drove the Antigravity app directly); nothing will ever finish it.
+    return hub().updateTask(task.id, { status: 'failed', error: 'Started by an older duet version that is no longer supported. Run the task again.' });
   }
   if (!isAlive(pid)) {
     const latest = hub().getTask(task.id); // it may have finished in the meantime

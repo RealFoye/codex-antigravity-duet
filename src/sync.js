@@ -1,9 +1,9 @@
 // Config sync: work out what to share between Codex and Antigravity, show it,
 // and (with --apply) store the selection in state.json and render it.
 //   Codex → Antigravity: [mcp_servers] in config.toml, ~/.codex/skills, ~/.codex/prompts, ~/.codex/AGENTS.md
-//                        → the cxag plugin in ~/.gemini/config/plugins/cxag
+//                        → the duet plugin in ~/.gemini/config/plugins/duet
 //   Antigravity → Codex: ~/.gemini/config/mcp_config.json, ~/.gemini/config/skills, GEMINI.md/AGENTS.md
-//                        → cxag's block in config.toml, ~/.codex/skills, cxag's block in ~/.codex/AGENTS.md
+//                        → duet's block in config.toml, ~/.codex/skills, duet's block in ~/.codex/AGENTS.md
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,7 +13,7 @@ import { loadState } from './state.js';
 import { render, stripMdBlock, _markers } from './setup.js';
 
 // Servers the Codex desktop app wires up for itself; they only work inside Codex.
-const CODEX_INTERNAL = new Set(['computer-use', 'node_repl', 'cua_repl', 'codex_app', 'cxag']);
+const CODEX_INTERNAL = new Set(['computer-use', 'node_repl', 'cua_repl', 'codex_app', 'duet', 'cxag']); // cxag: this project's old name
 const APP_PATHS = ['/Applications/ChatGPT.app', '/Applications/Codex.app', '/.codex/plugins/', '/.codex/computer-use', '/.cache/codex-runtimes/'];
 
 const VAR_RE = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/;
@@ -158,7 +158,7 @@ export function plan({ from = 'both', include = ['mcp', 'skills', 'rules'], excl
       for (const [name, a] of Object.entries(agMcp.mcpServers || {})) {
         if (ex.has(name)) { toCx.servers.push({ name, skip: 'excluded' }); continue; }
         const r = antigravityToCodex(name, a);
-        const target = codexUserServers[name] || name === 'cxag' ? `ag-${name}` : name;
+        const target = codexUserServers[name] || name === 'duet' ? `ag-${name}` : name;
         toCx.servers.push({ name, target, ...r });
       }
     }

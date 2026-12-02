@@ -1,4 +1,4 @@
-// The cxag MCP server. The same server runs on both sides; `--as codex` or
+// The duet MCP server. The same server runs on both sides; `--as codex` or
 // `--as antigravity` tells it who is calling, so "the other agent" is implied.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -8,7 +8,7 @@ import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, app
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice } from './models.js';
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
@@ -16,15 +16,15 @@ export const setModelTool = (peer) => `set_${peer}_model`;
 
 function instructions(me) {
   const peer = otherAgent(me);
-  return `cxag connects you (${pretty[me]}) with ${pretty[peer]}, another coding agent on this machine.
+  return `duet connects you (${pretty[me]}) with ${pretty[peer]}, another coding agent on this machine.
 - ${askTool(peer)}: whenever the user mentions ${pretty[peer]} ("let ${pretty[peer]} ...", "ask ${pretty[peer]}", "让 ${pretty[peer]}…", "交给 ${pretty[peer]}"), hand it the task with this tool. It works in the background in the folder you give, read-only unless you pass allow_edits. Returns a task_id at once; then call task_wait for the result. Do not drive ${pretty[peer]}'s CLI or app yourself.
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
 - Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
-- Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then cxag refuses further task_followup: stop, tell the user where things stand and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.
+- Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.
 - task_wait / task_list / task_cancel: follow tasks you handed over.
 - send_message / read_inbox: short notes between the two agents, no task attached.
-If your prompt starts with "[cxag task <id>]", the task was handed to you: just do it; your final answer goes back automatically.`;
+If your prompt starts with "[duet task <id>]", the task was handed to you: just do it; your final answer goes back automatically.`;
 }
 
 const text = (s) => ({ content: [{ type: 'text', text: s }] });
@@ -60,7 +60,7 @@ const allowEdits = (peer) => z.boolean().optional()
 export function buildServer(me) {
   if (!AGENTS.includes(me)) throw new Error(`--as must be one of: ${AGENTS.join(', ')}`);
   const peer = otherAgent(me);
-  const server = new McpServer({ name: 'cxag', version: VERSION }, { instructions: instructions(me) });
+  const server = new McpServer({ name: 'duet', version: VERSION }, { instructions: instructions(me) });
   const readOnly = { readOnlyHint: true, openWorldHint: false };
 
   server.registerTool(askTool(peer), {
@@ -109,11 +109,11 @@ export function buildServer(me) {
 
   server.registerTool('task_followup', {
     title: 'Continue a finished task',
-    description: `Send more instructions in the same ${peer === 'codex' ? 'Codex thread' : 'Antigravity conversation'} as a finished task, so ${pretty[peer]} keeps its context. Use it to discuss, challenge or refine its answer. Returns a new task_id. A conversation may have ${maxRounds()} rounds; after that cxag stops it until the user agrees to go on.`,
+    description: `Send more instructions in the same ${peer === 'codex' ? 'Codex thread' : 'Antigravity conversation'} as a finished task, so ${pretty[peer]} keeps its context. Use it to discuss, challenge or refine its answer. Returns a new task_id. A conversation may have ${maxRounds()} rounds; after that duet stops it until the user agrees to go on.`,
     inputSchema: {
       task_id: z.string().describe('The earlier task to continue.'),
       prompt: z.string(),
-      user_approval: z.string().optional().describe('Only after cxag stopped this conversation at its round limit, you told the user, and the user said to keep going: the user\'s own words. Never fill this in without asking the user.'),
+      user_approval: z.string().optional().describe('Only after duet stopped this conversation at its round limit, you told the user, and the user said to keep going: the user\'s own words. Never fill this in without asking the user.'),
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
       model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
       effort: z.string().optional().describe('One-off thinking level override.'),
@@ -157,7 +157,7 @@ export function buildServer(me) {
   }, safe(async (a) => text(discardTask(a.task_id))));
 
   server.registerTool('task_list', {
-    title: 'List cxag tasks',
+    title: 'List duet tasks',
     description: `List tasks. box="outbox" = tasks you gave ${pretty[peer]}; "inbox" = tasks ${pretty[peer]} gave you.`,
     inputSchema: {
       box: z.enum(['outbox', 'inbox', 'all']).optional().describe('Default all.'),
@@ -181,7 +181,7 @@ export function buildServer(me) {
 
   server.registerTool('send_message', {
     title: `Send a note to ${pretty[peer]}`,
-    description: `Leave a short message in ${pretty[peer]}'s cxag inbox (it reads it with read_inbox). For work you want done, use ${askTool(peer)} instead.`,
+    description: `Leave a short message in ${pretty[peer]}'s duet inbox (it reads it with read_inbox). For work you want done, use ${askTool(peer)} instead.`,
     inputSchema: {
       body: z.string(),
       thread: z.string().optional().describe('Optional topic or task id to group messages.'),
@@ -192,8 +192,8 @@ export function buildServer(me) {
   }));
 
   server.registerTool('read_inbox', {
-    title: 'Read your cxag inbox',
-    description: `Read messages ${pretty[peer]} (or the user via the cxag CLI) left for you. Marks them read.`,
+    title: 'Read your duet inbox',
+    description: `Read messages ${pretty[peer]} (or the user via the duet CLI) left for you. Marks them read.`,
     inputSchema: {
       include_read: z.boolean().optional(),
       limit: z.number().int().min(1).max(100).optional(),
@@ -205,7 +205,7 @@ export function buildServer(me) {
   }));
 
   server.registerTool('bridge_status', {
-    title: 'cxag bridge status',
+    title: 'duet bridge status',
     description: 'Check that Codex and Antigravity are usable, and count open tasks and unread messages.',
     inputSchema: {},
     annotations: readOnly,

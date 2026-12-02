@@ -3,7 +3,7 @@ import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
-import { findApp, conversationCallingCxag } from './ag-app.js';
+import { findApp, conversationCallingDuet } from './ag-app.js';
 import { getChoice, validate } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 
@@ -11,15 +11,15 @@ export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
 export const DEFAULT_MAX_ROUNDS = 5;
 const PRETTY = { codex: 'Codex', antigravity: 'Antigravity' };
-const NO_HAND_ON = 'This session was itself handed a task through cxag, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
+const NO_HAND_ON = 'This session was itself handed a task through duet, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
 
 // ---- round limit ----------------------------------------------------------------------
 // One conversation (a task and its follow-ups) may go back and forth this many rounds;
-// then cxag stops it so the user decides, instead of two agents using up tokens in a loop.
+// then duet stops it so the user decides, instead of two agents using up tokens in a loop.
 
-/** Rounds per conversation before cxag stops and the user decides. */
+/** Rounds per conversation before duet stops and the user decides. */
 export function maxRounds() {
-  const fromEnv = Number(process.env.CXAG_MAX_ROUNDS);
+  const fromEnv = Number(process.env.DUET_MAX_ROUNDS);
   if (Number.isInteger(fromEnv) && fromEnv > 0) return fromEnv;
   const pref = hub().getPref('max_rounds');
   return Number.isInteger(pref) && pref > 0 ? pref : DEFAULT_MAX_ROUNDS;
@@ -49,7 +49,7 @@ function roundLimitReached(prev, round, limit) {
   const peer = PRETTY[prev.to_agent];
   const wt = prev.meta.worktree && !prev.meta.worktree.closed;
   return [
-    `Stopped by cxag: this conversation with ${peer} has had ${round} rounds, which is the limit (${limit}). cxag stops here so the two agents cannot keep going back and forth and use up tokens.`,
+    `Stopped by duet: this conversation with ${peer} has had ${round} rounds, which is the limit (${limit}). duet stops here so the two agents cannot keep going back and forth and use up tokens.`,
     `Do not continue it another way (no new ask_${prev.to_agent} task for the same work).`,
     `Now tell the user where things stand: what ${peer} did, what you agree on, what is still open${wt ? `, and that its changes are still unapplied in a worktree (task_apply or task_discard ${prev.id})` : ''}. Then ask the user whether to keep going.`,
     `Only if the user says to keep going, call task_followup again with user_approval set to the user's own words; that allows ${maxRounds()} more rounds.`,
@@ -71,11 +71,11 @@ function titleFrom(prompt) {
 export async function delegate(opts) {
   const h = hub();
   const to = opts.to;
-  if (process.env.CXAG_DELEGATED === '1') throw new Error(NO_HAND_ON);
+  if (process.env.DUET_DELEGATED === '1') throw new Error(NO_HAND_ON);
   if (!AGENTS.includes(to)) throw new Error(`"to" must be one of: ${AGENTS.join(', ')}`);
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
-  const agBackend = opts.backend || process.env.CXAG_AG_BACKEND || 'auto';
+  const agBackend = opts.backend || process.env.DUET_AG_BACKEND || 'auto';
   if (to === 'antigravity' && agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
   // An explicit model/effort wins; otherwise use what the user chose for this side.
   const choice = getChoice(to);
@@ -84,14 +84,14 @@ export async function delegate(opts) {
   validate(to, { model, effort });
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
-    throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open cxag tasks. Wait for one to finish (task_list) or cancel one.`);
+    throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open duet tasks. Wait for one to finish (task_list) or cancel one.`);
   }
-  // A conversation in the Antigravity app runs without CXAG_DELEGATED (the app starts
-  // cxag's MCP server once for all its conversations), so check whether the caller is one
-  // that cxag itself started: it then has a cxag tool call in flight.
+  // A conversation in the Antigravity app runs without DUET_DELEGATED (the app starts
+  // duet's MCP server once for all its conversations), so check whether the caller is one
+  // that duet itself started: it then has a duet tool call in flight.
   if (opts.from === 'antigravity') {
     const inApp = h.listTasks({ to: 'antigravity', status: 'running', limit: 20 }).filter((t) => t.meta.backend === 'app' && t.external_id);
-    if (inApp.length && await conversationCallingCxag(inApp.map((t) => t.external_id))) throw new Error(NO_HAND_ON);
+    if (inApp.length && await conversationCallingDuet(inApp.map((t) => t.external_id))) throw new Error(NO_HAND_ON);
   }
   const isolated = Boolean(opts.isolate || opts.worktree);
   let task = h.createTask({
@@ -152,7 +152,7 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     if (from !== 'user' && !said) throw new Error(roundLimitReached(prev, round - 1, roundLimitOf(prev)));
     // Another full set of rounds from here.
     extra = round - 1;
-    moreRounds = { after_round: round - 1, by: from === 'user' ? 'the user (cxag CLI)' : 'the user, via the agent', user_said: said ? said.slice(0, 500) : null };
+    moreRounds = { after_round: round - 1, by: from === 'user' ? 'the user (duet CLI)' : 'the user, via the agent', user_said: said ? said.slice(0, 500) : null };
   }
   return delegate({
     from,
@@ -273,7 +273,7 @@ export function describe(task, { full = true } = {}) {
   if (full && task.result) lines.push('', 'Result:', task.result);
   if (full && task.error) lines.push('', 'Error:', task.error);
   if (full && TERMINAL.has(task.status) && round >= limit) {
-    lines.push('', `[cxag] That was the last round allowed (${limit}). Do not send another task_followup now: report to the user where things stand and ask whether to keep going. Continue only if the user says so, passing their words as user_approval.`);
+    lines.push('', `[duet] That was the last round allowed (${limit}). Do not send another task_followup now: report to the user where things stand and ask whether to keep going. Continue only if the user says so, passing their words as user_approval.`);
   }
   return lines.join('\n');
 }

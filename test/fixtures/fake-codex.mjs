@@ -79,8 +79,8 @@ async function appServer() {
           }
         }
         const summary = [
-          `FAKE RESULT resume=${t.resumed ? p.threadId : 'no'} model=${t.model || 'default'} effort=${p.effort || 'default'} sandbox=${t.sandbox} noLoop=${t.config?.mcp_servers?.cxag?.enabled === false} approval=${t.approvalPolicy} cwd=${fs.realpathSync(t.cwd)}`,
-          `project=${t.projectId || 'none'} name=${t.name || threads['fake-thread-1']?.name || 'none'} delegated=${process.env.CXAG_DELEGATED}`,
+          `FAKE RESULT resume=${t.resumed ? p.threadId : 'no'} model=${t.model || 'default'} effort=${p.effort || 'default'} sandbox=${t.sandbox} noLoop=${t.config?.mcp_servers?.duet?.enabled === false} approval=${t.approvalPolicy} cwd=${fs.realpathSync(t.cwd)}`,
+          `project=${t.projectId || 'none'} name=${t.name || threads['fake-thread-1']?.name || 'none'} delegated=${process.env.DUET_DELEGATED}`,
           `DEV<<${t.developerInstructions || ''}>>`,
           `PROMPT<<${text}>>`,
         ].join('\n');
@@ -101,7 +101,7 @@ const effort = (args.find((a) => a.startsWith('model_reasoning_effort=')) || '=d
 const out = args[args.indexOf('-o') + 1];
 const resume = args[1] === 'resume' ? args[2] : null;
 const sandbox = args.includes('-s') ? args[args.indexOf('-s') + 1] : (args.find((a) => a.startsWith('sandbox_mode=')) || '').split('=')[1]?.replace(/"/g, '');
-const noLoop = args.includes('mcp_servers.cxag.enabled=false');
+const noLoop = args.includes('mcp_servers.duet.enabled=false');
 
 let input = '';
 process.stdin.on('data', (c) => { input += c; });

@@ -11,16 +11,16 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(ROOT, 'bin', 'cxag.js');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-models-'));
+const CLI = path.join(ROOT, 'bin', 'duet.js');
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-models-'));
 const WORK = path.join(HOME, 'proj');
 const env = {
   ...process.env, HOME,
-  CXAG_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
-  CXAG_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
+  DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
+  DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
 };
 delete env.CODEX_HOME;
-delete env.CXAG_DELEGATED;
+delete env.DUET_DELEGATED;
 const cli = (...a) => execFileSync(process.execPath, [CLI, ...a], { env, encoding: 'utf8' });
 const textOf = (r) => r.content.map((c) => c.text).join('\n');
 

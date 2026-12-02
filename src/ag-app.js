@@ -7,7 +7,7 @@
 // No one is watching a delegated run, so nothing may wait for a click: tasks that
 // may edit use Antigravity's "Auto" permission preset (its own policy approves safe
 // actions) and any approval request that still comes up is declined, like headless
-// agy does. Read-only tasks use "Request review", so every command asks first; cxag
+// agy does. Read-only tasks use "Request review", so every command asks first; duet
 // approves only commands that clearly just read (ls, grep, git log …) and declines
 // the rest. (The app's agent has no list/search tools; it uses commands for that.)
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ const SERVICE = 'exa.language_server_pb.LanguageServerService';
 const SKIP_PROJECTS = new Set(['default-cli-project', 'outside-of-project']);
 export const PRESET = { edit: 'AGENT_PERMISSION_PRESET_AUTO', readOnly: 'AGENT_PERMISSION_PRESET_REQUEST_REVIEW' };
 
-const daemonDir = () => process.env.CXAG_AG_DAEMON_DIR || paths.agDaemonDir;
+const daemonDir = () => process.env.DUET_AG_DAEMON_DIR || paths.agDaemonDir;
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
@@ -127,8 +127,8 @@ export async function appModels(app) {
     .map((c) => ({ label: c.label, model: c.modelOrAlias.model }));
   const def = r.defaultOverrideModelConfig?.modelOrAlias?.model || null;
   try {
-    ensureDir(paths.cxagHome);
-    fs.writeFileSync(path.join(paths.cxagHome, 'ag-app-models.json'), JSON.stringify({ at: Date.now(), models, default: def }));
+    ensureDir(paths.duetHome);
+    fs.writeFileSync(path.join(paths.duetHome, 'ag-app-models.json'), JSON.stringify({ at: Date.now(), models, default: def }));
   } catch { /* cache only */ }
   return { models, default: def };
 }
@@ -186,16 +186,16 @@ function answerFor(step, trajectoryId, index, approve, reason) {
 }
 
 /**
- * Is this step a call to one of cxag's own tools (the cxag MCP server in the app is
- * named cxag_bridge)? Seen in the app as a call_mcp_tool step, or a request to allow one.
+ * Is this step a call to one of duet's own tools (the duet MCP server in the app is
+ * named duet_bridge)? Seen in the app as a call_mcp_tool step, or a request to allow one.
  */
-export function isCxagCall(step) {
+export function isDuetCall(step) {
   const r = step.requestedInteraction?.permission?.resource;
-  if (r?.action === 'mcp' && /^cxag/.test(r.target || '')) return true;
-  if (/^cxag/.test(step.generic?.args?.ServerName || '')) return true;
+  if (r?.action === 'mcp' && /^duet/.test(r.target || '')) return true;
+  if (/^duet/.test(step.generic?.args?.ServerName || '')) return true;
   const tc = step.metadata?.toolCall;
   if (tc?.name === 'call_mcp_tool') {
-    try { return /^cxag/.test(JSON.parse(tc.argumentsJson || '{}').ServerName || ''); } catch { return false; }
+    try { return /^duet/.test(JSON.parse(tc.argumentsJson || '{}').ServerName || ''); } catch { return false; }
   }
   return false;
 }
@@ -203,22 +203,22 @@ export function isCxagCall(step) {
 const LIVE = /GENERATING|QUEUED|PENDING|RUNNING|WAITING/;
 
 /**
- * Which of these app conversations (started by cxag) is calling a cxag tool right now, if
- * any: that is where a cxag call that arrives now comes from. Unknown → null (allowed).
+ * Which of these app conversations (started by duet) is calling a duet tool right now, if
+ * any: that is where a duet call that arrives now comes from. Unknown → null (allowed).
  */
-export async function conversationCallingCxag(cascadeIds) {
+export async function conversationCallingDuet(cascadeIds) {
   const app = findApp();
   if (!app) return null;
   for (const cascadeId of cascadeIds) {
     try {
       const { steps = [] } = await rpc(app, 'GetCascadeTrajectorySteps', { cascadeId }, { timeoutMs: 5000 });
-      if (steps.some((s) => LIVE.test(s.status || '') && isCxagCall(s))) return cascadeId;
+      if (steps.some((s) => LIVE.test(s.status || '') && isDuetCall(s))) return cascadeId;
     } catch { /* cannot tell */ }
   }
   return null;
 }
 
-const NO_CXAG_REASON = 'Declined automatically: this conversation was itself handed a task through cxag, so it cannot use the cxag tools (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
+const NO_DUET_REASON = 'Declined automatically: this conversation was itself handed a task through duet, so it cannot use the duet tools (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
 
 function describeRequest(step) {
   const r = step.requestedInteraction?.permission?.resource;
@@ -247,7 +247,8 @@ export function outcomeOf(steps) {
  * approval requests: approve(command) decides for commands (default: decline all),
  * everything else is declined. Calls hooks.onStarted({cascadeId, project}) as soon as
  * the conversation exists and hooks.onProgress(steps) now and then.
- * Returns {cascadeId, project, response, error, declined, approved, steps}.
+ * Returns {cascadeId, project, response, error, ended, declined, approved, steps};
+ * `ended` is why the run stopped, when there is no answer.
  */
 export async function runInApp(app, { cascadeId, folder, workspace, text, title, allowEdits, model, approve = () => false, hooks = {} }) {
   let project = null;
@@ -276,8 +277,8 @@ export async function runInApp(app, { cascadeId, folder, workspace, text, title,
   }, { timeoutMs: 120000 });
 
   const reason = allowEdits
-    ? 'Declined automatically: this task was delegated through cxag and nobody is watching to approve it. Find another way, or say in your final report what needs approval.'
-    : 'Declined automatically: this is a read-only task delegated through cxag, and this command could change something. Only commands that just read (ls, cat, grep, find, git log/diff/show …) are allowed; put anything you would change in your final report.';
+    ? 'Declined automatically: this task was delegated through duet and nobody is watching to approve it. Find another way, or say in your final report what needs approval.'
+    : 'Declined automatically: this is a read-only task delegated through duet, and this command could change something. Only commands that just read (ls, cat, grep, find, git log/diff/show …) are allowed; put anything you would change in your final report.';
   const steps = [];
   const declined = [];
   const approved = [];
@@ -297,7 +298,7 @@ export async function runInApp(app, { cascadeId, folder, workspace, text, title,
       if (!trajectoryId) trajectoryId = (await rpc(app, 'GetCascadeTrajectory', { cascadeId }, { timeoutMs: 60000 })).trajectory?.trajectoryId || '';
       const command = requestedCommand(s);
       const yes = command !== null && approve(command);
-      await rpc(app, 'HandleCascadeUserInteraction', { cascadeId, interaction: answerFor(s, trajectoryId, index, yes, isCxagCall(s) ? NO_CXAG_REASON : reason) });
+      await rpc(app, 'HandleCascadeUserInteraction', { cascadeId, interaction: answerFor(s, trajectoryId, index, yes, isDuetCall(s) ? NO_DUET_REASON : reason) });
       answered.add(index);
       (yes ? approved : declined).push(describeRequest(s));
       n += 1;
@@ -332,7 +333,12 @@ export async function runInApp(app, { cascadeId, folder, workspace, text, title,
     await sleep(1500); // idle before the run picked up the message; look again
   }
   const { response, error } = outcomeOf(steps);
-  return { cascadeId, project, response, error, declined, approved, steps: steps.length };
+  // No answer: find out why the run ended (e.g. someone pressed stop in the app).
+  let ended = null;
+  if (!response) {
+    try { ended = (await rpc(app, 'GetCascadeTrajectory', { cascadeId }, { timeoutMs: 10000 })).trajectory?.executorMetadatas?.at(-1)?.terminationReason || null; } catch { /* unknown */ }
+  }
+  return { cascadeId, project, response, error, ended, declined, approved, steps: steps.length };
 }
 
 export async function cancelInApp(app, cascadeId) {

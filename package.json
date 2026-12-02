@@ -1,10 +1,10 @@
 {
-  "name": "cxag",
-  "version": "0.3.0",
-  "description": "Connect OpenAI Codex and Google Antigravity: two-way task delegation, a shared mailbox, and config sync.",
+  "name": "codex-antigravity-duet",
+  "version": "0.4.0",
+  "description": "Codex and Antigravity working as a duet: hand tasks back and forth, review each other's work, see every conversation in both apps, and sync config. Unofficial; not affiliated with OpenAI or Google.",
   "type": "module",
   "bin": {
-    "cxag": "bin/cxag.js"
+    "duet": "bin/duet.js"
   },
   "engines": {
     "node": ">=22.13"

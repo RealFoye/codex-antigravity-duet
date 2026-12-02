@@ -14,14 +14,14 @@ export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 
 function cached(name, key, fetch) {
-  const file = path.join(paths.cxagHome, name);
+  const file = path.join(paths.duetHome, name);
   try {
     const c = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (c.key === key && Date.now() - c.at < TTL_MS && Array.isArray(c.models) && typeof c.models[0] === 'object') return c.models;
   } catch { /* no cache yet */ }
   const models = fetch();
   if (models?.length) {
-    ensureDir(paths.cxagHome);
+    ensureDir(paths.duetHome);
     fs.writeFileSync(file, JSON.stringify({ key, at: Date.now(), models }));
   }
   return models;
@@ -67,7 +67,7 @@ export function agyModels() {
     if (models?.length) return models;
   }
   try {
-    const c = JSON.parse(fs.readFileSync(path.join(paths.cxagHome, 'ag-app-models.json'), 'utf8'));
+    const c = JSON.parse(fs.readFileSync(path.join(paths.duetHome, 'ag-app-models.json'), 'utf8'));
     return c.models.map((m) => ({ slug: slugOfLabel(m.label), name: m.label, description: '', efforts: [], defaultEffort: null }));
   } catch { return null; }
 }

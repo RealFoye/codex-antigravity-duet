@@ -1,4 +1,4 @@
-// Every filesystem location cxag touches, in one place.
+// Every filesystem location duet touches, in one place.
 // All of them follow $HOME, so tests can point HOME at a temp dir.
 import os from 'node:os';
 import path from 'node:path';
@@ -9,15 +9,15 @@ import { fileURLToPath } from 'node:url';
 const home = () => process.env.HOME || os.homedir();
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const CLI_PATH = path.join(PROJECT_ROOT, 'bin', 'cxag.js');
+export const CLI_PATH = path.join(PROJECT_ROOT, 'bin', 'duet.js');
 
 export const paths = {
-  // cxag's own state
-  get cxagHome() { return process.env.CXAG_HOME || path.join(home(), '.cxag'); },
-  get hubDb() { return path.join(this.cxagHome, 'hub.db'); },
-  get jobsDir() { return path.join(this.cxagHome, 'jobs'); },
-  get backupsDir() { return path.join(this.cxagHome, 'backups'); },
-  get stateFile() { return path.join(this.cxagHome, 'state.json'); },
+  // duet's own state
+  get duetHome() { return process.env.DUET_HOME || path.join(home(), '.duet'); },
+  get hubDb() { return path.join(this.duetHome, 'hub.db'); },
+  get jobsDir() { return path.join(this.duetHome, 'jobs'); },
+  get backupsDir() { return path.join(this.duetHome, 'backups'); },
+  get stateFile() { return path.join(this.duetHome, 'state.json'); },
 
   // Codex
   get codexHome() { return process.env.CODEX_HOME || path.join(home(), '.codex'); },
@@ -32,7 +32,7 @@ export const paths = {
   get agMcpConfig() { return path.join(this.agConfigDir, 'mcp_config.json'); },
   get agSkills() { return path.join(this.agConfigDir, 'skills'); },
   get agPluginsDir() { return path.join(this.agConfigDir, 'plugins'); },
-  get agPluginDir() { return path.join(this.agPluginsDir, 'cxag'); },
+  get agPluginDir() { return path.join(this.agPluginsDir, 'duet'); },
   get agProjectsDir() { return path.join(this.agConfigDir, 'projects'); },
   get agRuleFiles() {
     return [
@@ -65,7 +65,7 @@ export function which(name) {
 
 // CLIs bundled in the desktop apps. The ChatGPT app's copy is what its Codex uses and is
 // usually the newest; the model catalog depends on the client version, so newest wins.
-const codexAppBins = () => (process.env.CXAG_CODEX_APP_BIN ? [process.env.CXAG_CODEX_APP_BIN] : [
+const codexAppBins = () => (process.env.DUET_CODEX_APP_BIN ? [process.env.DUET_CODEX_APP_BIN] : [
   '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
   '/Applications/Codex.app/Contents/Resources/codex',
 ]);
@@ -82,12 +82,12 @@ function codexVersion(bin) {
 const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]; return false; };
 
 /**
- * The codex binary to run: CXAG_CODEX_BIN if set, otherwise the newest of the
+ * The codex binary to run: DUET_CODEX_BIN if set, otherwise the newest of the
  * CLI on PATH and the one bundled in Codex.app (the standalone CLI often lags
  * the app, and new models refuse old CLIs).
  */
 export function codexBin() {
-  if (process.env.CXAG_CODEX_BIN) return process.env.CXAG_CODEX_BIN;
+  if (process.env.DUET_CODEX_BIN) return process.env.DUET_CODEX_BIN;
   if (codexBinCache) return codexBinCache;
   const candidates = [...new Set([which('codex'), path.join(home(), '.local', 'bin', 'codex'), ...codexAppBins()])]
     .filter((p) => p && fs.existsSync(p))

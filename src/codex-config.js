@@ -1,4 +1,4 @@
-// Read Codex's config.toml and maintain one cxag-managed block inside it.
+// Read Codex's config.toml and maintain one duet-managed block inside it.
 // We never re-serialize the user's file (that would drop comments and ordering):
 // the managed block is plain text between two marker lines, and every write is
 // validated by parsing the whole file before it replaces the original.
@@ -7,8 +7,8 @@ import path from 'node:path';
 import { parse } from 'smol-toml';
 import { paths, ensureDir } from './paths.js';
 
-const BEGIN = '# >>> cxag managed block (edit with `cxag install` / `cxag sync`; remove with `cxag uninstall`) >>>';
-const END = '# <<< cxag managed block <<<';
+const BEGIN = '# >>> duet managed block (edit with `duet install` / `duet sync`; remove with `duet uninstall`) >>>';
+const END = '# <<< duet managed block <<<';
 
 export function readCodexConfig(file = paths.codexConfig) {
   let text = '';
@@ -52,11 +52,11 @@ export function renderServers(servers) {
   return out.join('\n').trim();
 }
 
-function stripBlock(text) {
-  const b = text.indexOf(BEGIN);
-  const e = text.indexOf(END);
+function stripBlock(text, begin = BEGIN, end = END) {
+  const b = text.indexOf(begin);
+  const e = text.indexOf(end, b);
   if (b < 0 || e < b) return text;
-  return text.slice(0, b).replace(/\n+$/, '\n') + text.slice(e + END.length).replace(/^\n+/, '');
+  return text.slice(0, b).replace(/\n+$/, '\n') + text.slice(e + end.length).replace(/^\n+/, '');
 }
 
 /** Remove [mcp_servers.<name>] (and its sub-tables) for the given names, wherever they are. */
@@ -112,7 +112,7 @@ export function writeManagedServers(servers, previouslyManaged = [], file = path
   // Anything still defined outside our block belongs to the user.
   const userOwned = readTomlKeys(text);
   const clash = Object.keys(servers).filter((n) => userOwned.has(n));
-  if (clash.length) throw new Error(`config.toml already defines [mcp_servers.${clash.join('], [mcp_servers.')}] outside cxag's block; rename or remove it first.`);
+  if (clash.length) throw new Error(`config.toml already defines [mcp_servers.${clash.join('], [mcp_servers.')}] outside duet's block; rename or remove it first.`);
 
   if (Object.keys(servers).length) {
     text = text.replace(/\n*$/, '\n\n') + `${BEGIN}\n${renderServers(servers)}\n${END}\n`;
@@ -120,8 +120,25 @@ export function writeManagedServers(servers, previouslyManaged = [], file = path
   parse(text); // validate before touching disk
   const saved = backup(file);
   ensureDir(path.dirname(file));
-  fs.writeFileSync(file + '.cxag-tmp', text);
-  fs.renameSync(file + '.cxag-tmp', file);
+  fs.writeFileSync(file + '.duet-tmp', text);
+  fs.renameSync(file + '.duet-tmp', file);
+  return { backup: saved };
+}
+
+/**
+ * Remove a block that starts with a line beginning `begin` and ends with `end` (used for the
+ * block of cxag, duet's old name). Backs up and validates like every other write.
+ * Returns {backup} if it removed something, else null.
+ */
+export function removeMarkedBlock(begin, end, file = paths.codexConfig) {
+  const cur = readCodexConfig(file);
+  if (!cur.ok || !cur.text.includes(begin)) return null;
+  const text = stripBlock(cur.text, begin, end);
+  if (text === cur.text) return null;
+  parse(text);
+  const saved = backup(file);
+  fs.writeFileSync(file + '.duet-tmp', text);
+  fs.renameSync(file + '.duet-tmp', file);
   return { backup: saved };
 }
 

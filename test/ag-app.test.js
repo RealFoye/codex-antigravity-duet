@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_APP = path.join(ROOT, 'test', 'fixtures', 'fake-ag-app.mjs');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-agapp-'));
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-agapp-'));
 const DAEMON = path.join(HOME, 'ag-daemon');
 const PROJECTS = path.join(HOME, '.gemini', 'config', 'projects');
 const REPO = path.join(HOME, 'Desktop', 'proj111');
@@ -41,12 +41,12 @@ const projectFiles = () => fs.readdirSync(PROJECTS).filter((f) => f.endsWith('.j
 
 before(async () => {
   process.env.HOME = HOME;
-  process.env.CXAG_AG_DAEMON_DIR = DAEMON;
-  process.env.CXAG_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
-  process.env.CXAG_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+  process.env.DUET_AG_DAEMON_DIR = DAEMON;
+  process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
+  process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
   delete process.env.CODEX_HOME;
-  delete process.env.CXAG_DELEGATED;
-  delete process.env.CXAG_AG_BACKEND;
+  delete process.env.DUET_DELEGATED;
+  delete process.env.DUET_AG_BACKEND;
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.codex', 'config.toml'), 'model = "x"\n');
   fs.mkdirSync(PROJECTS, { recursive: true });
@@ -77,7 +77,7 @@ test('a read-only task runs in the app, in a new project named after the folder,
   assert.match(d.external_id, /^app-conv-/);
   assert.match(d.result, /preset=AGENT_PERMISSION_PRESET_REQUEST_REVIEW/);
   assert.match(d.result, /ran=\[ls -1, git log --oneline\] denied=\[touch x\.txt\]/);
-  assert.match(d.result, /cxag declined 1 approval request\(s\) in the Antigravity app[\s\S]*command: touch x\.txt/);
+  assert.match(d.result, /duet declined 1 approval request\(s\) in the Antigravity app[\s\S]*command: touch x\.txt/);
   assert.match(d.result, /title=\[Codex\] Look around/);
   assert.match(d.result, /This is a read-only task/);
   assert.match(d.result, /do not hand this task, or parts of it, to Codex/);
@@ -127,26 +127,34 @@ test('without a chosen model, the app gets its default model (it refuses to star
   assert.match(d.result, /model=M_A_HIGH/);
 });
 
-test('a conversation cxag started in the app cannot hand work on through cxag', async () => {
-  // As in the real app, calling a cxag tool asks for approval: cxag declines it, saying why.
-  const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, allow_edits: true, prompt: 'Do it. CXAG:ask_codex;' })).id, 20);
+test('a conversation duet started in the app cannot hand work on through duet', async () => {
+  // As in the real app, calling a duet tool asks for approval: duet declines it, saying why.
+  const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, allow_edits: true, prompt: 'Do it. DUET:ask_codex;' })).id, 20);
   assert.equal(d.status, 'done', d.error);
   assert.match(d.result, /denied=\[mcp:ask_codex\]/);
-  assert.match(d.result, /mcp: cxag_bridge\/ask_codex/);
-  assert.match((await appState()).convs[d.external_id].denyReasons[0], /handed a task through cxag, so it cannot use the cxag tools/);
+  assert.match(d.result, /mcp: duet_bridge\/ask_codex/);
+  assert.match((await appState()).convs[d.external_id].denyReasons[0], /handed a task through duet, so it cannot use the duet tools/);
 
-  // If the user set cxag's tools to "always allow" in the app, cxag sees the call coming from that conversation.
-  const t = await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, allow_edits: true, prompt: 'Do it. CXAGRUN:ask_codex;' });
+  // If the user set duet's tools to "always allow" in the app, duet sees the call coming from that conversation.
+  const t = await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, allow_edits: true, prompt: 'Do it. DUETRUN:ask_codex;' });
   let cur = t;
   for (let i = 0; i < 40 && !cur.external_id; i++) { await new Promise((r) => setTimeout(r, 100)); cur = hubMod.hub().getTask(t.id); }
   await new Promise((r) => setTimeout(r, 800));
-  await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, prompt: 'bounce this back' }), /handed a task through cxag, so it cannot hand work on/);
+  await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, prompt: 'bounce this back' }), /handed a task through duet, so it cannot hand work on/);
   const done = await tasks.waitFor(t.id, 20);
   assert.equal(done.status, 'done', done.error);
   assert.match(done.result, /ran=\[mcp:ask_codex\]/);
-  // Once that conversation is no longer calling cxag, Antigravity can hand work to Codex again.
+  // Once that conversation is no longer calling duet, Antigravity can hand work to Codex again.
   const ok = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, prompt: 'A real request' })).id, 20);
   assert.equal(ok.status, 'done', ok.error);
+});
+
+test('a conversation someone stopped in the app is reported as stopped, not as a mystery', async () => {
+  const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'STOPPED' })).id, 20);
+  assert.equal(d.status, 'failed');
+  assert.match(d.error, /stopped in the Antigravity app \(someone pressed stop there\)/);
+  const f = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'PLEASE FAIL' })).id, 20);
+  assert.match(f.error, /fake app failure/);
 });
 
 test('cancel stops the conversation in the app', async () => {
@@ -162,7 +170,7 @@ test('cancel stops the conversation in the app', async () => {
 
 test('without the app, tasks fall back to the agy CLI, and app conversations cannot be continued', async () => {
   const appTask = hubMod.hub().listTasks({ to: 'antigravity', status: 'done' }).find((x) => x.meta.backend === 'app');
-  process.env.CXAG_AG_DAEMON_DIR = path.join(HOME, 'no-app');
+  process.env.DUET_AG_DAEMON_DIR = path.join(HOME, 'no-app');
   try {
     const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Anyone there?' })).id, 20);
     assert.equal(d.status, 'done', d.error);
@@ -174,11 +182,11 @@ test('without the app, tasks fall back to the agy CLI, and app conversations can
     assert.equal(f.status, 'failed');
     assert.match(f.error, /lives in the Antigravity app, which is not running\. Open the Antigravity app/);
   } finally {
-    process.env.CXAG_AG_DAEMON_DIR = DAEMON;
+    process.env.DUET_AG_DAEMON_DIR = DAEMON;
   }
 });
 
 test('status says whether the app is running', () => {
-  const out = execFileSync(process.execPath, [path.join(ROOT, 'bin', 'cxag.js'), 'status'], { env: process.env, encoding: 'utf8' });
+  const out = execFileSync(process.execPath, [path.join(ROOT, 'bin', 'duet.js'), 'status'], { env: process.env, encoding: 'utf8' });
   assert.match(out, /OK App: running \(fake-app\); tasks for Antigravity run in the app/);
 });

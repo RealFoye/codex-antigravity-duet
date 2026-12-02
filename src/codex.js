@@ -17,7 +17,7 @@ const NAMES = { antigravity: 'Antigravity', user: 'the user' };
 function instructions(task) {
   const from = NAMES[task.from_agent] || task.from_agent;
   return [
-    `[cxag task ${task.id}] This task was handed to you by ${from} through the cxag bridge.`,
+    `[duet task ${task.id}] This task was handed to you by ${from} through the duet bridge.`,
     task.options.allow_edits ? '' : 'This is a read-only task: do not modify any files.',
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
@@ -29,7 +29,7 @@ function frame(task) {
 }
 
 /** The thread's name in the Codex app: who asked, and what. */
-export const threadName = (task) => `[${task.from_agent === 'user' ? 'cxag' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120);
+export const threadName = (task) => `[${task.from_agent === 'user' ? 'duet' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120);
 
 /**
  * The model for a run. The Codex app can offer models the CLI may not use with
@@ -38,7 +38,7 @@ export const threadName = (task) => `[${task.from_agent === 'user' ? 'cxag' : NA
  */
 export function pickModel(task) {
   if (task.options?.model) return task.options.model;
-  if (process.env.CXAG_CODEX_MODEL) return process.env.CXAG_CODEX_MODEL;
+  if (process.env.DUET_CODEX_MODEL) return process.env.DUET_CODEX_MODEL;
   const catalog = codexCatalog();
   if (!catalog?.length) return undefined; // can't tell; let codex use its default
   const def = readCodexConfig().data?.model;
@@ -48,19 +48,19 @@ export function pickModel(task) {
 /** A delegated Codex run must not hand work back through the bridge. */
 function bridgeInstalled() {
   const cfg = readCodexConfig();
-  return Boolean(cfg.ok && cfg.data.mcp_servers?.cxag);
+  return Boolean(cfg.ok && cfg.data.mcp_servers?.duet);
 }
 
 /** Runs inside the detached runner process. */
 export async function runCodexTask(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
-  const backend = task.options.backend || process.env.CXAG_CODEX_BACKEND || 'app-server';
+  const backend = task.options.backend || process.env.DUET_CODEX_BACKEND || 'app-server';
   if (backend === 'exec') return runCodexExec(task);
   try {
     return await runCodexAppServer(task);
   } catch (e) {
-    if (!e.cxagFallback) throw e;
+    if (!e.duetFallback) throw e;
     hub().updateTask(taskId, { meta: { app_server_error: e.message } });
     return runCodexExec(task);
   }
@@ -88,7 +88,7 @@ async function runCodexAppServer(task) {
   } catch (e) {
     server?.close();
     // A Codex CLI without app-server (or one that will not start it): use codex exec.
-    throw Object.assign(new Error(e.message), { cxagFallback: true });
+    throw Object.assign(new Error(e.message), { duetFallback: true });
   }
 
   const tracker = beginChanges(task);
@@ -128,7 +128,7 @@ async function runCodexAppServer(task) {
 
   let turn;
   try {
-    const config = bridgeInstalled() ? { mcp_servers: { cxag: { enabled: false } } } : {};
+    const config = bridgeInstalled() ? { mcp_servers: { duet: { enabled: false } } } : {};
     const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
     if (threadId) {
       await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
@@ -185,7 +185,7 @@ export function buildCodexArgs(task, lastFile, model = task.options?.model) {
   if (model) common.push('-m', model);
   if (opts.effort) common.push('-c', `model_reasoning_effort="${opts.effort}"`);
   // Only override when the entry exists; a bare override would be an invalid server entry.
-  if (bridgeInstalled()) common.push('-c', 'mcp_servers.cxag.enabled=false');
+  if (bridgeInstalled()) common.push('-c', 'mcp_servers.duet.enabled=false');
   if (opts.session_id) {
     return ['exec', 'resume', opts.session_id, ...common, '-c', `sandbox_mode="${sandbox}"`, '-'];
   }

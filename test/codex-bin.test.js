@@ -20,10 +20,10 @@ function fakeCodex(dir, version) {
 
 // Each case runs in a fresh process because codexBin() caches its answer.
 function pick({ pathVersion, appVersion }) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-bin-'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-bin-'));
   const onPath = pathVersion && fakeCodex(path.join(tmp, 'path-bin'), pathVersion);
   const app = appVersion ? fakeCodex(path.join(tmp, 'app'), appVersion) : path.join(tmp, 'missing', 'codex');
-  const env = { HOME: tmp, PATH: `${path.join(tmp, 'path-bin')}:/usr/bin:/bin`, CXAG_CODEX_APP_BIN: app };
+  const env = { HOME: tmp, PATH: `${path.join(tmp, 'path-bin')}:/usr/bin:/bin`, DUET_CODEX_APP_BIN: app };
   const out = execFileSync(process.execPath, ['--input-type=module', '-e',
     `import { codexBin } from ${JSON.stringify(path.join(ROOT, 'src', 'paths.js'))}; console.log(codexBin());`], { env, encoding: 'utf8' }).trim();
   fs.rmSync(tmp, { recursive: true, force: true });

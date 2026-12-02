@@ -12,10 +12,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const CLI = path.join(ROOT, 'bin', 'cxag.js');
+const CLI = path.join(ROOT, 'bin', 'duet.js');
 const FAKE_CODEX = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
 const FAKE_AGY = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-test-'));
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-test-'));
 const WORK = path.join(HOME, 'work', 'proj');
 
 const ORIGINAL_TOML = `# my codex config
@@ -42,9 +42,9 @@ trust_level = "trusted"
 `;
 const ORIGINAL_AGENTS = '# My Codex rules\nAlways answer in Chinese.\n';
 
-const env = { ...process.env, HOME, CXAG_CODEX_BIN: FAKE_CODEX, CXAG_AGY_BIN: FAKE_AGY };
+const env = { ...process.env, HOME, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: FAKE_AGY };
 delete env.CODEX_HOME;
-delete env.CXAG_DELEGATED;
+delete env.DUET_DELEGATED;
 
 function write(rel, text) {
   const f = path.join(HOME, rel);
@@ -79,10 +79,10 @@ before(async () => {
   fs.mkdirSync(path.join(WORK, 'sub'), { recursive: true });
 
   process.env.HOME = HOME;
-  process.env.CXAG_CODEX_BIN = FAKE_CODEX;
-  process.env.CXAG_AGY_BIN = FAKE_AGY;
+  process.env.DUET_CODEX_BIN = FAKE_CODEX;
+  process.env.DUET_AGY_BIN = FAKE_AGY;
   delete process.env.CODEX_HOME;
-  delete process.env.CXAG_DELEGATED;
+  delete process.env.DUET_DELEGATED;
   tasks = await import('../src/tasks.js');
   hubMod = await import('../src/hub.js');
 });
@@ -95,7 +95,7 @@ test('status works before anything is installed', () => {
   const out = cli('status');
   assert.match(out, /codex-cli 0\.0\.0-fake/);
   assert.match(out, /CLI \(agy\): agy 0\.0\.0-fake/);
-  const missing = execFileSync(process.execPath, [CLI, 'status'], { env: { ...env, CXAG_AGY_BIN: path.join(HOME, 'nope', 'agy') }, encoding: 'utf8' });
+  const missing = execFileSync(process.execPath, [CLI, 'status'], { env: { ...env, DUET_AGY_BIN: path.join(HOME, 'nope', 'agy') }, encoding: 'utf8' });
   assert.match(missing, /not installed\. Install: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash/);
 });
 
@@ -105,19 +105,19 @@ test('install adds the bridge to both sides and keeps the user config intact', (
   assert.ok(toml.startsWith(ORIGINAL_TOML.trimEnd()), 'user config is untouched above the block');
   assert.match(toml, /# keep this comment/);
   const cfg = parse(toml);
-  assert.deepEqual(cfg.mcp_servers.cxag.args.slice(-3), ['mcp', '--as', 'codex']);
-  assert.equal(cfg.mcp_servers.cxag.tool_timeout_sec, 900);
-  assert.equal(cfg.mcp_servers.cxag.default_tools_approval_mode, 'approve', 'Codex does not ask before each cxag call');
+  assert.deepEqual(cfg.mcp_servers.duet.args.slice(-3), ['mcp', '--as', 'codex']);
+  assert.equal(cfg.mcp_servers.duet.tool_timeout_sec, 900);
+  assert.equal(cfg.mcp_servers.duet.default_tools_approval_mode, 'approve', 'Codex does not ask before each duet call');
   assert.equal(cfg.model, 'gpt-test');
 
-  const mcp = JSON.parse(read('.gemini/config/plugins/cxag/mcp_config.json'));
+  const mcp = JSON.parse(read('.gemini/config/plugins/duet/mcp_config.json'));
   assert.deepEqual(mcp.mcpServers.bridge.args.slice(-3), ['mcp', '--as', 'antigravity']);
-  assert.equal(mcp.mcpServers.bridge.env.CXAG_CODEX_BIN, FAKE_CODEX);
-  assert.equal(mcp.mcpServers.bridge.env.CXAG_AGY_BIN, FAKE_AGY);
-  assert.doesNotMatch(read('.gemini/config/plugins/cxag/rules/cxag-bridge.md'), /task_report|sandbox/);
-  assert.equal(JSON.parse(read('.gemini/config/plugins/cxag/plugin.json')).name, 'cxag');
-  assert.match(read('.gemini/config/plugins/cxag/rules/cxag-bridge.md'), /trigger: always_on/);
-  assert.match(read('.gemini/config/plugins/cxag/rules/cxag-bridge.md'), /use the `ask_codex` tool/);
+  assert.equal(mcp.mcpServers.bridge.env.DUET_CODEX_BIN, FAKE_CODEX);
+  assert.equal(mcp.mcpServers.bridge.env.DUET_AGY_BIN, FAKE_AGY);
+  assert.doesNotMatch(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /task_report|sandbox/);
+  assert.equal(JSON.parse(read('.gemini/config/plugins/duet/plugin.json')).name, 'duet');
+  assert.match(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /trigger: always_on/);
+  assert.match(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /use the `ask_codex` tool/);
   const agents = read('.codex/AGENTS.md');
   assert.ok(agents.startsWith(ORIGINAL_AGENTS), 'user rules kept above the block');
   assert.match(agents, /use the `ask_antigravity` tool/);
@@ -147,18 +147,18 @@ test('sync --apply writes both directions, and a second sync does not echo items
   cli('sync', '--apply');
 
   // Codex → Antigravity
-  const mcp = JSON.parse(read('.gemini/config/plugins/cxag/mcp_config.json')).mcpServers;
+  const mcp = JSON.parse(read('.gemini/config/plugins/duet/mcp_config.json')).mcpServers;
   assert.ok(mcp.bridge, 'bridge kept');
   assert.deepEqual(mcp['codex-mytool'], { command: 'npx', args: ['-y', 'mytool-mcp'], env: { MODE: 'fast' } });
   assert.equal(mcp.remote.headers.Authorization, 'Bearer ${REMOTE_PAT}');
   assert.equal(mcp.remote.variables[0].name, 'REMOTE_PAT');
   assert.ok(!mcp.node_repl && !mcp['computer-use']);
-  assert.ok(exists('.gemini/config/plugins/cxag/skills/no-front/SKILL.md'));
-  assert.match(read('.gemini/config/plugins/cxag/skills/no-front/SKILL.md'), /^---\nname: no-front\ndescription: "No frontmatter"/);
-  assert.match(read('.gemini/config/plugins/cxag/skills/fix-bug/SKILL.md'), /what the user asked for/);
-  assert.ok(!exists('.gemini/config/plugins/cxag/skills/demo-skill'));
-  assert.match(read('.gemini/config/plugins/cxag/rules/codex-AGENTS.md'), /Always answer in Chinese/);
-  assert.doesNotMatch(read('.gemini/config/plugins/cxag/rules/codex-AGENTS.md'), /ask_antigravity/, "Codex's bridge rule is not synced to Antigravity");
+  assert.ok(exists('.gemini/config/plugins/duet/skills/no-front/SKILL.md'));
+  assert.match(read('.gemini/config/plugins/duet/skills/no-front/SKILL.md'), /^---\nname: no-front\ndescription: "No frontmatter"/);
+  assert.match(read('.gemini/config/plugins/duet/skills/fix-bug/SKILL.md'), /what the user asked for/);
+  assert.ok(!exists('.gemini/config/plugins/duet/skills/demo-skill'));
+  assert.match(read('.gemini/config/plugins/duet/rules/codex-AGENTS.md'), /Always answer in Chinese/);
+  assert.doesNotMatch(read('.gemini/config/plugins/duet/rules/codex-AGENTS.md'), /ask_antigravity/, "Codex's bridge rule is not synced to Antigravity");
 
   // Antigravity → Codex
   const cfg = JSON.parse(JSON.stringify(parse(read('.codex/config.toml'))));
@@ -166,15 +166,15 @@ test('sync --apply writes both directions, and a second sync does not echo items
   assert.equal(cfg.mcp_servers['ag-mytool'].bearer_token_env_var, 'AG_TOKEN');
   assert.deepEqual(cfg.mcp_servers['ag-mytool'].http_headers, { 'X-Team': 'blue' });
   assert.equal(cfg.mcp_servers.mytool.command, 'npx', 'user server untouched');
-  assert.ok(exists('.codex/skills/ag-skill/.cxag-synced'));
+  assert.ok(exists('.codex/skills/ag-skill/.duet-synced'));
   const agents = read('.codex/AGENTS.md');
   assert.ok(agents.startsWith(ORIGINAL_AGENTS.trimEnd()));
   assert.match(agents, /Prefer pnpm over npm/);
 
   // Round two: nothing synced should bounce back.
   const [toAg, toCx] = cli('sync').split('Antigravity → Codex');
-  assert.doesNotMatch(toAg.split('\n').slice(1).join('\n'), /ag-skill|agserver|ag-mytool|MCP servers.*\b(cxag|bridge)\b/, 'items from Antigravity are not offered back to it');
-  assert.doesNotMatch(toCx, /MCP servers.*\bcxag\b|codex-mytool|no-front|fix-bug/, 'items from Codex are not offered back to it');
+  assert.doesNotMatch(toAg.split('\n').slice(1).join('\n'), /ag-skill|agserver|ag-mytool|MCP servers.*\b(duet|bridge)\b/, 'items from Antigravity are not offered back to it');
+  assert.doesNotMatch(toCx, /MCP servers.*\bduet\b|codex-mytool|no-front|fix-bug/, 'items from Codex are not offered back to it');
   assert.match(toCx, /ag-skill/, 'Antigravity skills stay selected');
   const toml1 = read('.codex/config.toml');
   cli('sync', '--apply');
@@ -199,9 +199,9 @@ test('Codex tasks are read-only by default and run through codex app-server, in 
   assert.match(done.result, /This is a read-only task: do not modify any files\./);
   assert.match(done.result, /model=cli-model/, 'config model "gpt-test" is not in the CLI catalog, so the first listed one is used');
   assert.equal(done.meta.model, 'cli-model');
-  assert.match(done.result, /noLoop=true/, 'delegated Codex has cxag switched off');
+  assert.match(done.result, /noLoop=true/, 'delegated Codex has duet switched off');
   assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
-  assert.match(done.result, /\[cxag task t_[0-9a-f]+\] This task was handed to you by Antigravity/);
+  assert.match(done.result, /\[duet task t_[0-9a-f]+\] This task was handed to you by Antigravity/);
   const again = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Once more', cwd: path.join(WORK, 'sub') })).id, 20);
   assert.match(again.result, /project=proj-1/, 'a subfolder uses the existing project');
 });
@@ -235,7 +235,7 @@ test('allow_edits lets Codex write, and follow-ups resume the same thread with t
 });
 
 test('a back-and-forth stops at the round limit until the user agrees to go on', async () => {
-  process.env.CXAG_MAX_ROUNDS = '3';
+  process.env.DUET_MAX_ROUNDS = '3';
   try {
     let t = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Write it', cwd: WORK })).id, 20);
     assert.match(tasks.describe(t), /Round: 1 of 3 in this conversation/);
@@ -247,8 +247,8 @@ test('a back-and-forth stops at the round limit until the user agrees to go on',
     assert.match(tasks.describe(t), /That was the last round allowed \(3\)\. Do not send another task_followup now/);
 
     await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4' }),
-      /Stopped by cxag: this conversation with Codex has had 3 rounds[\s\S]*Do not continue it another way[\s\S]*user_approval/);
-    await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '  ' }), /Stopped by cxag/);
+      /Stopped by duet: this conversation with Codex has had 3 rounds[\s\S]*Do not continue it another way[\s\S]*user_approval/);
+    await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '  ' }), /Stopped by duet/);
 
     const more = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '继续，再改两轮' })).id, 20);
     assert.equal(more.status, 'done', more.error);
@@ -264,7 +264,7 @@ test('a back-and-forth stops at the round limit until the user agrees to go on',
     assert.equal(u.status, 'done', u.error);
     assert.match(tasks.describe(u), /Round: 4 of 6/);
   } finally {
-    delete process.env.CXAG_MAX_ROUNDS;
+    delete process.env.DUET_MAX_ROUNDS;
   }
 });
 
@@ -299,7 +299,7 @@ test('Antigravity tasks run agy headless in plan mode, in the given folder', asy
   assert.equal(done.external_id, 'agy-conv-1');
   assert.match(done.result, /^AGY RESULT conv=agy-conv-1 resumed=false mode=plan model=default effort=default delegated=1/);
   assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
-  assert.match(done.result, /\[cxag task t_[0-9a-f]+\] This task was handed to you by Codex/);
+  assert.match(done.result, /\[duet task t_[0-9a-f]+\] This task was handed to you by Codex/);
   assert.match(done.result, /This is a read-only task/);
   assert.doesNotMatch(done.result, /partial/, 'the final response wins over streamed text');
 
@@ -324,11 +324,11 @@ test('Antigravity policy denials are surfaced, and failures carry the error', as
 });
 
 test('handing work to Antigravity without agy installed says how to install it', async () => {
-  const saved = process.env.CXAG_AGY_BIN;
-  process.env.CXAG_AGY_BIN = path.join(HOME, 'nope', 'agy');
+  const saved = process.env.DUET_AGY_BIN;
+  process.env.DUET_AGY_BIN = path.join(HOME, 'nope', 'agy');
   try {
     await assert.rejects(tasks.delegate({ from: 'codex', to: 'antigravity', prompt: 'hi', cwd: WORK }), /agy\) is not installed[\s\S]*install\.sh \| bash[\s\S]*sign in/);
-  } finally { process.env.CXAG_AGY_BIN = saved; }
+  } finally { process.env.DUET_AGY_BIN = saved; }
 });
 
 // ---- MCP, both directions ------------------------------------------------------
@@ -390,7 +390,7 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
 });
 
 test('MCP: a session that was itself handed a task cannot hand work on', async () => {
-  const inner = await mcpClient('antigravity', { CXAG_DELEGATED: '1' });
+  const inner = await mcpClient('antigravity', { DUET_DELEGATED: '1' });
   try {
     const r = await inner.callTool({ name: 'ask_codex', arguments: { prompt: 'bounce this back', cwd: WORK } });
     assert.ok(r.isError);
@@ -398,24 +398,24 @@ test('MCP: a session that was itself handed a task cannot hand work on', async (
   } finally { await inner.close(); }
 });
 
-test('a fresh CXAG_HOME never deletes a plugin or rules it did not write', () => {
-  const fresh = path.join(HOME, 'fresh-cxag-home');
-  const pluginBefore = read('.gemini/config/plugins/cxag/mcp_config.json');
-  execFileSync(process.execPath, [CLI, 'install', '--codex-only'], { env: { ...env, CXAG_HOME: fresh }, encoding: 'utf8' });
-  assert.equal(read('.gemini/config/plugins/cxag/mcp_config.json'), pluginBefore, 'plugin left alone');
-  execFileSync(process.execPath, [CLI, 'uninstall'], { env: { ...env, CXAG_HOME: fresh }, encoding: 'utf8' });
-  assert.ok(exists('.gemini/config/plugins/cxag/plugin.json'), 'still there after a foreign uninstall');
+test('a fresh DUET_HOME never deletes a plugin or rules it did not write', () => {
+  const fresh = path.join(HOME, 'fresh-duet-home');
+  const pluginBefore = read('.gemini/config/plugins/duet/mcp_config.json');
+  execFileSync(process.execPath, [CLI, 'install', '--codex-only'], { env: { ...env, DUET_HOME: fresh }, encoding: 'utf8' });
+  assert.equal(read('.gemini/config/plugins/duet/mcp_config.json'), pluginBefore, 'plugin left alone');
+  execFileSync(process.execPath, [CLI, 'uninstall'], { env: { ...env, DUET_HOME: fresh }, encoding: 'utf8' });
+  assert.ok(exists('.gemini/config/plugins/duet/plugin.json'), 'still there after a foreign uninstall');
   fs.rmSync(fresh, { recursive: true, force: true });
   cli('install'); // put the real state's view back
 });
 
-test('uninstall restores every file cxag touched', () => {
+test('uninstall restores every file duet touched', () => {
   cli('uninstall');
   assert.equal(read('.codex/config.toml'), ORIGINAL_TOML);
   assert.equal(read('.codex/AGENTS.md'), ORIGINAL_AGENTS);
   assert.ok(!exists('.codex/skills/ag-skill'));
   assert.ok(exists('.codex/skills/demo-skill/SKILL.md'), 'user skills untouched');
-  assert.ok(!exists('.gemini/config/plugins/cxag'));
+  assert.ok(!exists('.gemini/config/plugins/duet'));
   assert.ok(exists('.gemini/config/skills/ag-skill/SKILL.md'));
-  assert.ok(fs.readdirSync(path.join(HOME, '.cxag', 'backups')).length > 0, 'backups kept');
+  assert.ok(fs.readdirSync(path.join(HOME, '.duet', 'backups')).length > 0, 'backups kept');
 });

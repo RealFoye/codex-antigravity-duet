@@ -41,7 +41,7 @@ emit({ event: 'result', result: {
   conversation_id: id,
   status: 'SUCCESS',
   response: [
-    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.CXAG_DELEGATED} cwd=${process.cwd()}`,
+    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.DUET_DELEGATED} cwd=${process.cwd()}`,
     `PROMPT<<${prompt}>>`,
   ].join('\n'),
   usage: { total_tokens: 1 },

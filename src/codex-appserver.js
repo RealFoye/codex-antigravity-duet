@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 
-export const CLIENT_INFO = { name: 'cxag', title: 'cxag', version: '0.3.0' };
+export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.4.0' };
 
 export class AppServer {
   /** Spawn `<bin> app-server` and run the initialize handshake. */
@@ -67,7 +67,7 @@ export class AppServer {
   answerServerRequest(msg) {
     const decline = { 'item/commandExecution/requestApproval': { decision: 'decline' }, 'item/fileChange/requestApproval': { decision: 'decline' } };
     if (decline[msg.method]) this.send({ jsonrpc: '2.0', id: msg.id, result: decline[msg.method] });
-    else this.send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `cxag cannot answer ${msg.method}: this is a delegated run with no one watching` } });
+    else this.send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: `duet cannot answer ${msg.method}: this is a delegated run with no one watching` } });
   }
 
   send(obj) {
@@ -123,7 +123,7 @@ export async function ensureCodexProject(server, folder) {
   }
   if (best) return { ...best, created: false };
   try {
-    const r = await server.request('project/create', { idempotencyKey: `cxag:${dir}`, name: path.basename(dir), roots: [{ path: dir }] }, 30000);
+    const r = await server.request('project/create', { idempotencyKey: `duet:${dir}`, name: path.basename(dir), roots: [{ path: dir }] }, 30000);
     return { id: r.project.id, name: r.project.name, root: dir, created: true };
   } catch { return null; }
 }

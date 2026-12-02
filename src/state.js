@@ -1,4 +1,4 @@
-// What cxag has installed or synced, so every write can be regenerated and undone.
+// What duet has installed or synced, so every write can be regenerated and undone.
 import fs from 'node:fs';
 import path from 'node:path';
 import { paths, ensureDir } from './paths.js';
@@ -7,11 +7,11 @@ const EMPTY = {
   bridge: { codex: false, antigravity: false },
   codexManagedNames: [],          // [mcp_servers.*] names currently in our config.toml block
   codexSyncedSkills: [],          // folders we created under ~/.codex/skills
-  codexAgentsMdCreated: false,    // ~/.codex/AGENTS.md did not exist before cxag wrote its block
-  codexAgentsMdManaged: false,    // cxag's block is currently in ~/.codex/AGENTS.md
-  agPluginWritten: false,         // cxag's Antigravity plugin folder is currently on disk
+  codexAgentsMdCreated: false,    // ~/.codex/AGENTS.md did not exist before duet wrote its block
+  codexAgentsMdManaged: false,    // duet's block is currently in ~/.codex/AGENTS.md
+  agPluginWritten: false,         // duet's Antigravity plugin folder is currently on disk
   sync: {
-    toAntigravity: { servers: {}, skills: [], rules: [] }, // into the cxag plugin
+    toAntigravity: { servers: {}, skills: [], rules: [] }, // into the duet plugin
     toCodex: { servers: {}, skills: [], rules: [] },       // into config.toml / skills / AGENTS.md
     lastRun: null,
   },

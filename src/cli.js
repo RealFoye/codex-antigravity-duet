@@ -1,39 +1,39 @@
 import { parseArgs } from 'node:util';
 import { AGENTS } from './hub.js';
 
-const HELP = `cxag — connect Codex and Antigravity
+const HELP = `duet — connect Codex and Antigravity
 
 Bridge (Antigravity gets ask_codex, Codex gets ask_antigravity, plus task_wait, task_followup, send_message, ...)
-  cxag install [--codex-only | --antigravity-only]   Add the cxag MCP server to Codex and Antigravity
-  cxag uninstall [--purge]                           Remove everything cxag wrote (--purge: also tasks/messages)
-  cxag status                                        Check both sides
+  duet install [--codex-only | --antigravity-only]   Add the duet MCP server to Codex and Antigravity
+  duet uninstall [--purge]                           Remove everything duet wrote (--purge: also tasks/messages)
+  duet status                                        Check both sides
 
 Delegate from the terminal
-  cxag delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "prompt"
+  duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "prompt"
                                                      Read-only unless --allow-edits; --isolate works in a git worktree
-  cxag tasks [--limit N]                             Recent tasks
-  cxag task <id> [--wait SECS]                       Show (or wait for) one task
-  cxag followup <id> [--wait SECS] [--allow-edits] "prompt"   Continue the same Codex thread / Antigravity conversation
-  cxag apply <id>                                    Bring an isolated task's changes into the project
-  cxag discard <id>                                  Drop an isolated task's changes
-  cxag cancel <id>
+  duet tasks [--limit N]                             Recent tasks
+  duet task <id> [--wait SECS]                       Show (or wait for) one task
+  duet followup <id> [--wait SECS] [--allow-edits] "prompt"   Continue the same Codex thread / Antigravity conversation
+  duet apply <id>                                    Bring an isolated task's changes into the project
+  duet discard <id>                                  Drop an isolated task's changes
+  duet cancel <id>
 
 Models (each side remembers the model and thinking level the user chose)
-  cxag models --for codex|antigravity                List models and thinking levels, and the current choice
-  cxag model --for codex|antigravity <model|default> [--effort E]   Choose them
+  duet models --for codex|antigravity                List models and thinking levels, and the current choice
+  duet model --for codex|antigravity <model|default> [--effort E]   Choose them
 
-Round limit (cxag stops a back-and-forth after this many rounds, so the user decides)
-  cxag rounds [N]                                    Show or set it (default 5)
+Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
+  duet rounds [N]                                    Show or set it (default 5)
 
 Mailbox
-  cxag send --to codex|antigravity "message"
-  cxag inbox --as codex|antigravity [--all]
+  duet send --to codex|antigravity "message"
+  duet inbox --as codex|antigravity [--all]
 
 Config sync (dry run unless --apply)
-  cxag sync [--apply] [--from codex|antigravity|both] [--only mcp,skills,rules] [--exclude name,name]
+  duet sync [--apply] [--from codex|antigravity|both] [--only mcp,skills,rules] [--exclude name,name]
 
 Internal
-  cxag mcp --as codex|antigravity                    Run the MCP server on stdio
+  duet mcp --as codex|antigravity                    Run the MCP server on stdio
 `;
 
 function die(msg) {
@@ -45,7 +45,7 @@ function die(msg) {
 function show(task, describe) {
   console.log(describe(task));
   if (task.status === 'queued' || task.status === 'running') {
-    console.log(`\nStill ${task.status}. Keep waiting with:  cxag task ${task.id} --wait 300`);
+    console.log(`\nStill ${task.status}. Keep waiting with:  duet task ${task.id} --wait 300`);
   }
   if (task.status === 'failed') process.exitCode = 1;
 }
@@ -97,16 +97,24 @@ export async function main(argv) {
     case 'install': {
       const { values } = opt({ 'codex-only': { type: 'boolean' }, 'antigravity-only': { type: 'boolean' } });
       const { install } = await import('./setup.js');
+      const { migrateFromCxag } = await import('./legacy.js');
+      const moved = migrateFromCxag();
       install({ codex: !values['antigravity-only'], antigravity: !values['codex-only'] });
       const { agyInstalled, AGY_INSTALL } = await import('./agy.js');
-      console.log('\nDone. Open a new Codex conversation to pick up the cxag tools; Antigravity loads the plugin on its own.');
-      if (!agyInstalled()) console.log(`\nTo let Codex hand tasks to Antigravity, install the Antigravity CLI and sign in once:\n  ${AGY_INSTALL}\n  agy`);
+      const { findApp } = await import('./ag-app.js');
+      console.log('\nDone. Open a new Codex conversation to pick up the duet tools.');
+      console.log(moved
+        ? 'In Antigravity, restart its MCP servers (or the app), so it stops the old cxag server and starts duet.'
+        : 'Antigravity loads the plugin on its own; after an update, restart duet in its MCP servers (or restart the app).');
+      if (!agyInstalled() && !findApp()) console.log(`\nTasks for Antigravity run in the Antigravity app; open it. (Or install its CLI as a fallback for when the app is closed:\n  ${AGY_INSTALL}\n  agy)`);
       return;
     }
 
     case 'uninstall': {
       const { values } = opt({ purge: { type: 'boolean' } });
       const { uninstall } = await import('./setup.js');
+      const { migrateFromCxag } = await import('./legacy.js');
+      migrateFromCxag(); // so an old cxag setup is removed too
       uninstall({ purge: values.purge });
       return;
     }
@@ -152,7 +160,7 @@ export async function main(argv) {
     case 'followup': {
       const { values, positionals } = opt({ wait: { type: 'string' }, 'allow-edits': { type: 'boolean' } });
       const [id, ...words] = positionals;
-      if (!id || !words.length) die('Usage: cxag followup <task-id> "prompt"');
+      if (!id || !words.length) die('Usage: duet followup <task-id> "prompt"');
       const { followUp, waitFor, describe } = await import('./tasks.js');
       let task = await followUp({ from: 'user', taskId: id, prompt: words.join(' '), allow_edits: values['allow-edits'] });
       console.log(`Started ${task.id} (${task.status}).`);
@@ -173,7 +181,7 @@ export async function main(argv) {
 
     case 'task': {
       const { values, positionals } = opt({ wait: { type: 'string' } });
-      if (!positionals[0]) die('Usage: cxag task <task-id>');
+      if (!positionals[0]) die('Usage: duet task <task-id>');
       const { waitFor, describe } = await import('./tasks.js');
       show(await waitFor(positionals[0], Number(values.wait || 0)), describe);
       return;
@@ -195,7 +203,7 @@ export async function main(argv) {
 
     case 'model': {
       const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' } });
-      if (!positionals[0]) die('Usage: cxag model --for codex|antigravity <model|default> [--effort E]');
+      if (!positionals[0]) die('Usage: duet model --for codex|antigravity <model|default> [--effort E]');
       const { setChoice, describeChoice } = await import('./models.js');
       const agent = needAgent(values.for, '--for');
       setChoice(agent, { model: positionals[0], effort: values.effort });
@@ -209,15 +217,15 @@ export async function main(argv) {
       if (positionals[0] !== undefined) {
         try { setMaxRounds(positionals[0]); } catch (e) { die(e.message); }
         console.log(`Saved. A conversation between the agents now stops after ${maxRounds()} rounds and waits for you.`);
-      } else console.log(`A conversation between the agents stops after ${maxRounds()} rounds and waits for you. Change it: cxag rounds <N>`);
-      if (process.env.CXAG_MAX_ROUNDS) console.log(`(CXAG_MAX_ROUNDS=${process.env.CXAG_MAX_ROUNDS} is set and wins over the saved value.)`);
+      } else console.log(`A conversation between the agents stops after ${maxRounds()} rounds and waits for you. Change it: duet rounds <N>`);
+      if (process.env.DUET_MAX_ROUNDS) console.log(`(DUET_MAX_ROUNDS=${process.env.DUET_MAX_ROUNDS} is set and wins over the saved value.)`);
       return;
     }
 
     case 'apply':
     case 'discard': {
       const { positionals } = opt({});
-      if (!positionals[0]) die(`Usage: cxag ${cmd} <task-id>`);
+      if (!positionals[0]) die(`Usage: duet ${cmd} <task-id>`);
       const { applyTask, discardTask } = await import('./tasks.js');
       console.log(cmd === 'apply' ? applyTask(positionals[0]) : discardTask(positionals[0]));
       return;

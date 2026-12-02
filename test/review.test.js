@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'cxag-review-'));
+const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-review-'));
 const REPO = path.join(HOME, 'repo');
 const git = (...a) => execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' });
 const inRepo = (f) => path.join(REPO, f);
@@ -19,10 +19,10 @@ let tasks;
 
 before(async () => {
   process.env.HOME = HOME;
-  process.env.CXAG_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
-  process.env.CXAG_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+  process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
+  process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
   delete process.env.CODEX_HOME;
-  delete process.env.CXAG_DELEGATED;
+  delete process.env.DUET_DELEGATED;
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.codex', 'config.toml'), 'model = "x"\n');
 
@@ -54,7 +54,7 @@ test('an edit task lists only the files the agent changed, with the diff', async
   assert.match(d.result, /^\+new readme$/m);
   assert.match(d.result, /^\+hello$/m);
   assert.doesNotMatch(d.result, /other\.txt|scratch\.txt|my uncommitted edit/, "the user's own changes are not attributed to the agent");
-  assert.ok(fs.existsSync(path.join(HOME, '.cxag', 'jobs', t.id, 'changes.diff')));
+  assert.ok(fs.existsSync(path.join(HOME, '.duet', 'jobs', t.id, 'changes.diff')));
   assert.equal(readRepo('README.md'), 'new readme\n');
   git('checkout', '--', 'README.md');
   fs.rmSync(inRepo('src/new.js'));

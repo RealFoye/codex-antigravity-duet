@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Stands in for the Antigravity app's local server in tests. Usage:
 //   fake-ag-app.mjs <daemonDir> <projectsDir>
-// Writes <daemonDir>/hub_<port>.json like the app, then answers the RPCs cxag uses.
+// Writes <daemonDir>/hub_<port>.json like the app, then answers the RPCs duet uses.
 // The fake agent reads directives from the message:
 //   CMD:<command>;      asks to run a command (asks for approval under "Request review")
 //   WRITE:path=text;    writes a file in the workspace (the app cannot stop this)
 //   SLOW                takes 3 seconds
 //   PLEASE FAIL         ends with an error and no answer
-//   CXAG:<tool>;        calls a cxag tool, which needs approval as in the real app
-//   CXAGRUN:<tool>;     calls a cxag tool the user always allowed: no approval, runs 3 seconds
+//   STOPPED             is stopped as if someone pressed stop in the app: no answer
+//   DUET:<tool>;        calls a duet tool, which needs approval as in the real app
+//   DUETRUN:<tool>;     calls a duet tool the user always allowed: no approval, runs 3 seconds
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +31,9 @@ const MODELS = [
 function finish(c) {
   const cmds = c.pending.cmds;
   const text = c.pending.text;
-  if (text.includes('PLEASE FAIL')) {
+  if (text.includes('STOPPED')) {
+    c.ended = 'EXECUTOR_TERMINATION_REASON_USER_CANCELED';
+  } else if (text.includes('PLEASE FAIL')) {
     c.steps.push({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_ERROR', error: { shortError: 'fake app failure' } });
   } else {
     for (const [, f, body] of text.matchAll(/WRITE:([\w./-]+)=([^;]*);/g)) {
@@ -56,9 +59,9 @@ function advance(c) {
   if (next === undefined) { finish(c); return; }
   if (next.kind !== 'CMD') {
     const tool = next.value;
-    const toolCall = { name: 'call_mcp_tool', argumentsJson: JSON.stringify({ Arguments: {}, ServerName: 'cxag_bridge', ToolName: tool }) };
-    if (next.kind === 'CXAG') {
-      c.steps.push({ type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_WAITING', metadata: { toolCall }, requestedInteraction: { permission: { resource: { action: 'mcp', target: `cxag_bridge/${tool}` } } }, cmd: `mcp:${tool}` });
+    const toolCall = { name: 'call_mcp_tool', argumentsJson: JSON.stringify({ Arguments: {}, ServerName: 'duet_bridge', ToolName: tool }) };
+    if (next.kind === 'DUET') {
+      c.steps.push({ type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_WAITING', metadata: { toolCall }, requestedInteraction: { permission: { resource: { action: 'mcp', target: `duet_bridge/${tool}` } } }, cmd: `mcp:${tool}` });
       return; // waits for HandleCascadeUserInteraction
     }
     const step = { type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_RUNNING', metadata: { toolCall } };
@@ -99,7 +102,7 @@ const handlers = {
     c.messages += 1;
     c.steps.push({ type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', userInput: { items } });
     c.status = 'CASCADE_RUN_STATUS_RUNNING';
-    const queue = [...text.matchAll(/(CMD|CXAG|CXAGRUN):([^;]*);/g)].map((m) => ({ kind: m[1], value: m[2] }));
+    const queue = [...text.matchAll(/(CMD|DUET|DUETRUN):([^;]*);/g)].map((m) => ({ kind: m[1], value: m[2] }));
     c.pending = { text, queue, cmds: { ran: [], denied: [] }, model: cascadeConfig?.plannerConfig?.requestedModel?.model };
     // Like the real app: a new conversation needs a model.
     if (!c.pending.model && !c.model) {
@@ -118,7 +121,7 @@ const handlers = {
     return new Promise((resolve) => c.waiters.push(() => resolve({})));
   },
   GetCascadeTrajectorySteps: ({ cascadeId, stepOffset = 0 }) => ({ steps: convs[cascadeId].steps.slice(stepOffset) }),
-  GetCascadeTrajectory: ({ cascadeId }) => ({ trajectory: { trajectoryId: `traj-${cascadeId}`, steps: convs[cascadeId].steps }, status: convs[cascadeId].status }),
+  GetCascadeTrajectory: ({ cascadeId }) => ({ trajectory: { trajectoryId: `traj-${cascadeId}`, steps: convs[cascadeId].steps, executorMetadatas: [{ terminationReason: convs[cascadeId].ended || 'EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL' }] }, status: convs[cascadeId].status }),
   HandleCascadeUserInteraction: ({ cascadeId, interaction }) => {
     const c = convs[cascadeId];
     const s = c.steps[interaction.stepIndex];

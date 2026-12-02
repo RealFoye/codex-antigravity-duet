@@ -6,11 +6,11 @@ import { paths, ensureDir, nodeBin, CLI_PATH } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
 
-const PLUGIN_MARKER = '.cxag-managed';
-const SKILL_MARKER = '.cxag-synced';
-const MD_BEGIN = '<!-- >>> cxag managed block: written by `cxag install` / `cxag sync`, removed by `cxag uninstall` (do not edit inside) >>> -->';
-const MD_BEGIN_RE = /<!-- >>> cxag[^\n]*-->/;
-const MD_END = '<!-- <<< cxag <<< -->';
+const PLUGIN_MARKER = '.duet-managed';
+const SKILL_MARKER = '.duet-synced';
+const MD_BEGIN = '<!-- >>> duet managed block: written by `duet install` / `duet sync`, removed by `duet uninstall` (do not edit inside) >>> -->';
+const MD_BEGIN_RE = /<!-- >>> duet[^\n]*-->/;
+const MD_END = '<!-- <<< duet <<< -->';
 const RULE_CAP = 24 * 1024;
 const NODE_ARGS = ['--disable-warning=ExperimentalWarning'];
 
@@ -20,7 +20,7 @@ export function bridgeCodexDef() {
     args: [...NODE_ARGS, CLI_PATH, 'mcp', '--as', 'codex'],
     startup_timeout_sec: 20,
     tool_timeout_sec: 900,
-    // Don't ask before every cxag call; handed-over tasks are read-only unless the user asks for edits.
+    // Don't ask before every duet call; handed-over tasks are read-only unless the user asks for edits.
     default_tools_approval_mode: 'approve',
   };
 }
@@ -29,14 +29,14 @@ export function bridgeAntigravityDef() {
   return {
     command: nodeBin(),
     args: [...NODE_ARGS, CLI_PATH, 'mcp', '--as', 'antigravity'],
-    // Antigravity may start MCP servers with a thin PATH; pin the one cxag was installed with.
+    // Antigravity may start MCP servers with a thin PATH; pin the one duet was installed with.
     env: {
       PATH: process.env.PATH || '/usr/bin:/bin',
-      ...(process.env.CXAG_CODEX_BIN ? { CXAG_CODEX_BIN: process.env.CXAG_CODEX_BIN } : {}),
-      ...(process.env.CXAG_AGY_BIN ? { CXAG_AGY_BIN: process.env.CXAG_AGY_BIN } : {}),
-      ...(process.env.CXAG_CODEX_MODEL ? { CXAG_CODEX_MODEL: process.env.CXAG_CODEX_MODEL } : {}),
-      ...(process.env.CXAG_AG_BACKEND ? { CXAG_AG_BACKEND: process.env.CXAG_AG_BACKEND } : {}),
-      ...(process.env.CXAG_CODEX_BACKEND ? { CXAG_CODEX_BACKEND: process.env.CXAG_CODEX_BACKEND } : {}),
+      ...(process.env.DUET_CODEX_BIN ? { DUET_CODEX_BIN: process.env.DUET_CODEX_BIN } : {}),
+      ...(process.env.DUET_AGY_BIN ? { DUET_AGY_BIN: process.env.DUET_AGY_BIN } : {}),
+      ...(process.env.DUET_CODEX_MODEL ? { DUET_CODEX_MODEL: process.env.DUET_CODEX_MODEL } : {}),
+      ...(process.env.DUET_AG_BACKEND ? { DUET_AG_BACKEND: process.env.DUET_AG_BACKEND } : {}),
+      ...(process.env.DUET_CODEX_BACKEND ? { DUET_CODEX_BACKEND: process.env.DUET_CODEX_BACKEND } : {}),
     },
   };
 }
@@ -45,10 +45,10 @@ const BRIDGE_RULE = `---
 trigger: always_on
 ---
 
-# cxag: Codex bridge
+# duet: Codex bridge
 
-You are connected to OpenAI Codex, another coding agent on this machine, through the cxag MCP tools
-(server \`cxag_bridge\`). The user does not need to say "cxag".
+You are connected to OpenAI Codex, another coding agent on this machine, through the duet MCP tools
+(server \`duet_bridge\`). The user does not need to say "duet".
 
 - Whenever the user mentions Codex in any way ("让 Codex…", "问问 Codex", "交给 Codex", "用 Codex 审查/写/查…",
   "let Codex…"), use the \`ask_codex\` tool with the project folder as \`cwd\`, then \`task_wait\` for the result.
@@ -66,18 +66,18 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   changes with \`task_followup\` (same worktree, Codex redoes it); repeat until it is good, then \`task_apply\`
   brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted and why.
 - Round limit: one conversation with Codex (a task and its follow-ups) may have a few rounds (5 by default).
-  Then cxag refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to keep going.
+  Then duet refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to keep going.
   Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words. Never start a
   new task to get around the limit.
-- If a prompt starts with \`[cxag task <id>]\`, Codex handed that task to you: do it; your final answer is
+- If a prompt starts with \`[duet task <id>]\`, Codex handed that task to you: do it; your final answer is
   returned to Codex automatically. Never hand such a task back to Codex.
 - \`read_inbox\` shows notes Codex left for you; \`send_message\` leaves one for Codex.
 `;
 
-const CODEX_RULE = `## cxag: Antigravity bridge
+const CODEX_RULE = `## duet: Antigravity bridge
 
-You are connected to Google Antigravity, another coding agent on this machine, through the cxag MCP tools.
-The user does not need to say "cxag".
+You are connected to Google Antigravity, another coding agent on this machine, through the duet MCP tools.
+The user does not need to say "duet".
 
 - Whenever the user mentions Antigravity in any way ("让 Antigravity…", "问问 Antigravity", "交给 Antigravity",
   "let Antigravity…"), use the \`ask_antigravity\` tool with the project folder as \`cwd\`, then \`task_wait\` for
@@ -96,10 +96,10 @@ The user does not need to say "cxag".
   good, send concrete changes with \`task_followup\` (same worktree, Antigravity redoes it); repeat until it is good,
   then \`task_apply\` brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted.
 - Round limit: one conversation with Antigravity (a task and its follow-ups) may have a few rounds (5 by
-  default). Then cxag refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to
+  default). Then duet refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to
   keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
   Never start a new task to get around the limit.
-- If a prompt starts with \`[cxag task <id>]\`, Antigravity handed that task to you; your final message is
+- If a prompt starts with \`[duet task <id>]\`, Antigravity handed that task to you; your final message is
   returned to it automatically, so make it a complete report.
 - \`read_inbox\` shows notes Antigravity left for you; \`send_message\` leaves one for Antigravity.`;
 
@@ -107,8 +107,8 @@ The user does not need to say "cxag".
 
 function writeFileAtomic(file, content) {
   ensureDir(path.dirname(file));
-  fs.writeFileSync(file + '.cxag-tmp', content);
-  fs.renameSync(file + '.cxag-tmp', file);
+  fs.writeFileSync(file + '.duet-tmp', content);
+  fs.renameSync(file + '.duet-tmp', file);
 }
 
 function copyDir(src, dest) {
@@ -136,13 +136,13 @@ export function normalizeSkillFrontmatter(file, name) {
   fs.writeFileSync(file, text);
 }
 
-export function stripMdBlock(text) {
-  const m = text.match(MD_BEGIN_RE);
+export function stripMdBlock(text, beginRe = MD_BEGIN_RE, end = MD_END) {
+  const m = text.match(beginRe);
   const b = m ? m.index : -1;
-  const e = text.indexOf(MD_END);
+  const e = b < 0 ? -1 : text.indexOf(end, b);
   if (b < 0 || e < b) return text;
   const before = text.slice(0, b).replace(/\n+$/, '\n');
-  const after = text.slice(e + MD_END.length).replace(/^\n+/, '');
+  const after = text.slice(e + end.length).replace(/^\n+/, '');
   return before + after;
 }
 
@@ -154,12 +154,12 @@ function readIfExists(f) {
 
 function renderCodex(state, log) {
   const servers = {};
-  if (state.bridge.codex) servers.cxag = bridgeCodexDef();
+  if (state.bridge.codex) servers.duet = bridgeCodexDef();
   Object.assign(servers, state.sync.toCodex.servers);
   const names = Object.keys(servers);
   if (names.length || state.codexManagedNames.length) {
     const { backup } = writeManagedServers(servers, state.codexManagedNames);
-    log(`Codex config: ${names.length ? `cxag block now has ${names.join(', ')}` : 'cxag block removed'}${backup ? ` (backup: ${backup})` : ''}`);
+    log(`Codex config: ${names.length ? `duet block now has ${names.join(', ')}` : 'duet block removed'}${backup ? ` (backup: ${backup})` : ''}`);
   }
   state.codexManagedNames = names;
 
@@ -179,7 +179,7 @@ function renderCodex(state, log) {
     if (!fs.existsSync(s.src)) { log(`Codex skills: skipped ${s.name} (source ${s.src} is gone)`); continue; }
     fs.rmSync(dest, { recursive: true, force: true });
     copyDir(s.src, dest);
-    fs.writeFileSync(path.join(dest, SKILL_MARKER), `Copied from ${s.src} by cxag sync. Re-run \`cxag sync --apply\` to refresh; \`cxag uninstall\` removes it.\n`);
+    fs.writeFileSync(path.join(dest, SKILL_MARKER), `Copied from ${s.src} by duet sync. Re-run \`duet sync --apply\` to refresh; \`duet uninstall\` removes it.\n`);
     synced.push(s.name);
   }
   if (synced.length) log(`Codex skills: copied ${synced.join(', ')}`);
@@ -200,14 +200,14 @@ function renderCodex(state, log) {
     const next = `${base ? base.replace(/\n*$/, '\n\n') : ''}${MD_BEGIN}\n${parts.join('\n\n')}\n${MD_END}\n`;
     if (next !== cur) {
       writeFileAtomic(paths.codexAgentsMd, next);
-      log(`Codex AGENTS.md: cxag block has ${[state.bridge.codex && 'the bridge rule', syncedRules.length && `${syncedRules.length} rule file(s) from Antigravity`].filter(Boolean).join(' and ')}`);
+      log(`Codex AGENTS.md: duet block has ${[state.bridge.codex && 'the bridge rule', syncedRules.length && `${syncedRules.length} rule file(s) from Antigravity`].filter(Boolean).join(' and ')}`);
     }
     state.codexAgentsMdManaged = true;
   } else if (state.codexAgentsMdManaged && cur !== null && base !== cur) {
     // Only remove a block this state wrote; a state that never wrote one leaves the file alone.
     if (state.codexAgentsMdCreated && !base.trim()) fs.rmSync(paths.codexAgentsMd, { force: true });
     else writeFileAtomic(paths.codexAgentsMd, base);
-    log('Codex AGENTS.md: removed the cxag block');
+    log('Codex AGENTS.md: removed the duet block');
   }
   if (!parts.length) { state.codexAgentsMdManaged = false; state.codexAgentsMdCreated = false; }
 }
@@ -220,23 +220,23 @@ function renderAntigravity(state, log) {
   const wanted = state.bridge.antigravity || Object.keys(s.servers).length || s.skills.length || s.rules.length;
   const exists = fs.existsSync(dir);
   if (exists && !fs.existsSync(path.join(dir, PLUGIN_MARKER))) {
-    throw new Error(`${dir} exists but was not created by cxag; move it away first.`);
+    throw new Error(`${dir} exists but was not created by duet; move it away first.`);
   }
   if (!wanted) {
-    // Only remove a plugin this state wrote (e.g. not when run with a fresh CXAG_HOME).
+    // Only remove a plugin this state wrote (e.g. not when run with a fresh DUET_HOME).
     if (exists && state.agPluginWritten) { fs.rmSync(dir, { recursive: true, force: true }); log(`Antigravity: removed plugin ${dir}`); }
     state.agPluginWritten = false;
     return;
   }
   // Build in a temp dir, then swap, so Antigravity never sees a half-written plugin.
-  const tmp = dir + '.cxag-tmp';
+  const tmp = dir + '.duet-tmp';
   fs.rmSync(tmp, { recursive: true, force: true });
   ensureDir(tmp);
-  fs.writeFileSync(path.join(tmp, PLUGIN_MARKER), 'This plugin is generated by cxag. Edits are overwritten; run `cxag uninstall` to remove it.\n');
+  fs.writeFileSync(path.join(tmp, PLUGIN_MARKER), 'This plugin is generated by duet. Edits are overwritten; run `duet uninstall` to remove it.\n');
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
-    name: 'cxag',
-    displayName: 'Codex bridge (cxag)',
-    version: '0.3.0',
+    name: 'duet',
+    displayName: 'Codex bridge (duet)',
+    version: '0.4.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 
@@ -245,13 +245,13 @@ function renderAntigravity(state, log) {
   Object.assign(mcpServers, s.servers);
   if (Object.keys(mcpServers).length) fs.writeFileSync(path.join(tmp, 'mcp_config.json'), JSON.stringify({ mcpServers }, null, 2) + '\n');
 
-  if (state.bridge.antigravity) writeFileAtomic(path.join(tmp, 'rules', 'cxag-bridge.md'), BRIDGE_RULE);
+  if (state.bridge.antigravity) writeFileAtomic(path.join(tmp, 'rules', 'duet-bridge.md'), BRIDGE_RULE);
   for (const r of s.rules) {
     const raw = readIfExists(r.src);
     if (!raw?.trim()) continue;
     let body = stripMdBlock(raw).trim();
     if (Buffer.byteLength(body) > RULE_CAP) { log(`Antigravity rules: ${r.src} is over 24 KB; skipped`); continue; }
-    writeFileAtomic(path.join(tmp, 'rules', r.name), `---\ntrigger: always_on\n---\n\n<!-- synced from ${r.src} by cxag -->\n\n${body}\n`);
+    writeFileAtomic(path.join(tmp, 'rules', r.name), `---\ntrigger: always_on\n---\n\n<!-- synced from ${r.src} by duet -->\n\n${body}\n`);
   }
 
   const copied = [];
@@ -302,8 +302,8 @@ export function uninstall({ purge = false } = {}, log = console.log) {
   state.sync.toCodex = { servers: {}, skills: [], rules: [] };
   render(state, log);
   if (purge) {
-    fs.rmSync(paths.cxagHome, { recursive: true, force: true });
-    log(`Removed ${paths.cxagHome} (tasks, messages, backups).`);
+    fs.rmSync(paths.duetHome, { recursive: true, force: true });
+    log(`Removed ${paths.duetHome} (tasks, messages, backups).`);
   }
 }
 

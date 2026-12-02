@@ -21,7 +21,7 @@ const NAMES = { codex: 'Codex', user: 'the user' };
 export const AGY_INSTALL = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
 
 export function agyBin() {
-  return process.env.CXAG_AGY_BIN || which('agy') || path.join(process.env.HOME || os.homedir(), '.local', 'bin', 'agy');
+  return process.env.DUET_AGY_BIN || which('agy') || path.join(process.env.HOME || os.homedir(), '.local', 'bin', 'agy');
 }
 
 export const agyInstalled = () => fs.existsSync(agyBin());
@@ -50,10 +50,10 @@ function frame(task, { app = false } = {}) {
       'Do not run terminal commands and do not edit files: both are blocked here, and trying ends your turn without an answer.',
     ];
   return [
-    `[cxag task ${task.id}] This task was handed to you by ${from} through the cxag bridge.`,
+    `[duet task ${task.id}] This task was handed to you by ${from} through the duet bridge.`,
     task.options.allow_edits ? '' : readOnly.join('\n'),
-    // In the app, this conversation can see the cxag tools too; handing the work on would only go in circles.
-    app ? 'Do the work yourself: do not hand this task, or parts of it, to Codex through the cxag tools.' : '',
+    // In the app, this conversation can see the duet tools too; handing the work on would only go in circles.
+    app ? 'Do the work yourself: do not hand this task, or parts of it, to Codex through the duet tools.' : '',
     '',
     task.prompt,
     '',
@@ -86,7 +86,7 @@ export async function runAgyTask(taskId) {
   const h = hub();
   const task = h.getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
-  const wanted = task.options.backend || process.env.CXAG_AG_BACKEND || 'auto';
+  const wanted = task.options.backend || process.env.DUET_AG_BACKEND || 'auto';
   if (wanted !== 'cli') {
     const app = await appAvailable();
     if (app) {
@@ -117,7 +117,7 @@ export async function runAgyTask(taskId) {
 /** Short names for agy model slugs, which are the app's labels (e.g. "Gemini 4 Neon (High)"). */
 function agyNames() {
   try {
-    const c = JSON.parse(fs.readFileSync(path.join(paths.cxagHome, 'agy-models.json'), 'utf8'));
+    const c = JSON.parse(fs.readFileSync(path.join(paths.duetHome, 'agy-models.json'), 'utf8'));
     return Object.fromEntries((c.models || []).map((m) => [m.slug, m.name]));
   } catch { return {}; }
 }
@@ -127,7 +127,7 @@ async function runAgyAppTask(task, app) {
   const taskId = task.id;
   const opts = task.options;
   const workspace = workDir(task);
-  // Read-only tasks are tracked too: the app cannot stop file edits, so cxag reports any.
+  // Read-only tasks are tracked too: the app cannot stop file edits, so duet reports any.
   const tracker = beginChanges(task, { always: true });
   // Always name a model: the app refuses to start a conversation without one
   // ("plan model not specified"), so "default" means the app's default model.
@@ -155,7 +155,7 @@ async function runAgyAppTask(task, app) {
       folder: task.cwd,
       workspace,
       text: opts.session_id ? task.prompt : frame(task, { app: true }),
-      title: `[${task.from_agent === 'user' ? 'cxag' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120),
+      title: `[${task.from_agent === 'user' ? 'duet' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120),
       allowEdits: Boolean(opts.allow_edits),
       model,
       approve: opts.allow_edits ? () => false : isReadOnlyCommand,
@@ -174,16 +174,18 @@ async function runAgyAppTask(task, app) {
   if (h.getTask(taskId).status === 'cancelled') return;
   const changes = finishChanges(task, tracker);
   const blocked = out.declined.length
-    ? `\n\n[cxag declined ${out.declined.length} approval request(s) in the Antigravity app, because nobody is watching this ${opts.allow_edits ? '' : 'read-only '}task:]\n${out.declined.slice(-10).map((d) => `  ${d}`).join('\n')}`
+    ? `\n\n[duet declined ${out.declined.length} approval request(s) in the Antigravity app, because nobody is watching this ${opts.allow_edits ? '' : 'read-only '}task:]\n${out.declined.slice(-10).map((d) => `  ${d}`).join('\n')}`
     : '';
-  const extra = note ? `\n\n[cxag: ${note}.]` : '';
+  const extra = note ? `\n\n[duet: ${note}.]` : '';
   if (out.response) {
     h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes, meta: { steps: out.steps } });
   } else {
     h.updateTask(taskId, {
       status: 'failed',
       result: (blocked + changes).trim() || null,
-      error: out.error || 'The Antigravity app finished without an answer. Open the conversation in the app to see what happened.',
+      error: out.error || (/USER_CANCEL/.test(out.ended || '')
+        ? 'The conversation was stopped in the Antigravity app (someone pressed stop there) before it answered. Its work so far is in the app; send a task_followup to let it carry on.'
+        : 'The Antigravity app finished without an answer. Open the conversation in the app to see what happened.'),
       meta: { steps: out.steps },
     });
   }
