@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { AGENTS } from './hub.js';
 
@@ -7,6 +8,7 @@ Bridge (Antigravity gets ask_codex, Codex gets ask_antigravity, plus task_wait, 
   duet install [--codex-only | --antigravity-only]   Add the duet MCP server to Codex and Antigravity
   duet uninstall [--purge]                           Remove everything duet wrote (--purge: also tasks/messages)
   duet status                                        Check both sides
+  duet verify                                        Self-check: start duet the way each app will, report PASS / FAIL
 
 Delegate from the terminal
   duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "prompt"
@@ -91,6 +93,17 @@ export async function main(argv) {
     case 'status': {
       const { statusReport } = await import('./status.js');
       console.log(await statusReport());
+      return;
+    }
+
+    case 'verify': {
+      let verify;
+      try { verify = await import('./verify.js'); } catch (e) {
+        die(`duet's dependencies are missing (${e.message.split('\n')[0]}). Run "npm install" in ${path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')} first.`);
+      }
+      const { text, fails } = verify.formatChecks(await verify.runChecks());
+      console.log(text);
+      if (fails) process.exitCode = 1;
       return;
     }
 

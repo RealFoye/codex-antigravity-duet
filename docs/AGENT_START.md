@@ -1,0 +1,128 @@
+# Installing duet: a guide for AI agents
+
+You are an AI agent (Codex, Antigravity, Claude Code, …) and a user asked you to install
+[codex-antigravity-duet](https://github.com/RealFoye/codex-antigravity-duet). Follow these phases in order.
+
+duet connects OpenAI Codex and Google Antigravity: each can hand tasks to the other, review the
+other's work, and every handed-over conversation shows up in both apps. It is a Node.js MCP server
+that `install` adds to both apps' config.
+
+**Never skip phase 1.** `install` changes the user's Codex and Antigravity config, so the user decides first.
+
+---
+
+## Phase 1: look, then ask (change nothing yet)
+
+Look at the machine; these commands change nothing:
+
+```bash
+node --version                        # needs 22.13 or newer
+command -v codex; ls /Applications | grep -i -E "codex|chatgpt|antigravity"
+command -v agy                        # Antigravity's CLI; optional
+ls ~/.cxag 2>/dev/null                # an old install under duet's old name, cxag
+```
+
+Then ask the user, in one message, in their language:
+
+1. **Which apps do they use?** Codex (the app or the CLI) and Antigravity (the app, or its `agy` CLI).
+   duet needs both to be useful. If they use only one side for now, install only that side
+   (`--codex-only` / `--antigravity-only`).
+2. **Is it OK to change these?** Tell them exactly what `install` does:
+   - adds a marked `[mcp_servers.duet]` block to `~/.codex/config.toml` (backed up first, nothing else in the file changes);
+   - adds a marked rule block to `~/.codex/AGENTS.md` (their own text stays);
+   - creates the Antigravity plugin folder `~/.gemini/config/plugins/duet/`;
+   - keeps its own data in `~/.duet/`.
+   Everything can be removed with `node bin/duet.js uninstall`.
+3. **Where should the duet folder live?** Both apps run duet from this folder, so it must stay where
+   it is. Suggest `~/codex-antigravity-duet`; never a temporary folder.
+4. **Optional, default no:** sync their MCP servers, skills and rules between Codex and Antigravity?
+   (A preview comes first; nothing is written without a second OK.)
+
+If `~/.cxag` exists, also tell them: duet used to be called cxag, and `install` moves that setup over
+(tasks, chosen models, round limit), replacing cxag's config blocks. `~/.cxag` itself is kept.
+
+**Wait for the answers.** Then go on.
+
+---
+
+## Phase 2: install
+
+```bash
+git clone https://github.com/RealFoye/codex-antigravity-duet.git <the folder the user chose>
+cd <that folder>
+npm install
+node bin/duet.js install            # or: --codex-only / --antigravity-only
+```
+
+- `npm install` succeeds without errors (warnings about funding or audits are fine).
+- `install` prints one line per change, e.g. `Codex config: duet block now has duet`, and ends with `Done.`
+  If it stops with `config.toml already defines [mcp_servers.duet] outside duet's block`, ask the user
+  what that server is before touching it.
+
+Only if the user wanted config sync:
+
+```bash
+node bin/duet.js sync               # preview only; show the user what it would write
+node bin/duet.js sync --apply       # only after the user OKs that preview
+```
+
+---
+
+## Phase 3: verify
+
+```bash
+node bin/duet.js verify
+```
+
+It starts duet exactly the way each app will (no model is called, no tokens are used) and ends with
+`Result: PASS` or `Result: FAIL`. Each problem line has a `Fix:` line. Fix FAIL lines and run it again
+until it passes. WARN lines do not block; tell the user about them.
+
+Common results:
+
+| Line | What to do |
+| --- | --- |
+| `FAIL Node.js … too old` | Install Node.js 22.13 or newer, then run `install` again so the apps use it |
+| `FAIL Codex …` | Codex is not found. Install it, or set `DUET_CODEX_BIN` to its `codex` binary and run `install` again |
+| `FAIL … points to … which does not exist` | The duet folder moved. Run `node bin/duet.js install` from where it is now |
+| `WARN Antigravity app: not running` | Fine for now; tasks for Antigravity show up in the app only while it is open |
+| `FAIL/WARN Antigravity app … local interface does not answer` | Ask the user to restart the Antigravity app; if it persists, tasks for Antigravity fall back to the `agy` CLI |
+| `WARN Old cxag setup` | Run `node bin/duet.js install` again; it moves cxag over |
+
+---
+
+## Phase 4: report to the user
+
+Tell them, briefly:
+
+- where duet is installed, and that `verify` passed (or what is left);
+- what changed in their config, and where the backup of `config.toml` is (`~/.duet/backups/`);
+- **what they must do now**: open a new Codex conversation, and in Antigravity restart duet in its MCP
+  servers (or restart the app), so both apps load it;
+- **the first thing to try**: in Antigravity, say "Ask Codex what this project does" (or in Codex,
+  "Ask Antigravity to review this folder"). The first handoff lists the other side's models; they pick
+  one, and it is remembered;
+- that after 5 rounds of back-and-forth the agents stop and ask them (`node bin/duet.js rounds <N>` changes it);
+- how to remove it: `node bin/duet.js uninstall`.
+
+---
+
+## Rules for you, the installing agent
+
+- Do not edit `~/.codex/config.toml`, `~/.codex/AGENTS.md` or the Antigravity plugin by hand; `install`
+  and `uninstall` keep them consistent and backed up.
+- Do not run `sync --apply` without showing the preview and getting the user's OK.
+- Do not delete `~/.cxag`: isolated tasks may still have unapplied changes there. The user decides.
+- Do not start a real handoff to test the install: it uses the user's model quota. `verify` is enough.
+
+## Updating later
+
+```bash
+cd <the duet folder>
+git pull
+npm install
+node bin/duet.js install
+node bin/duet.js verify
+```
+
+Then the user opens a new Codex conversation and restarts duet in Antigravity's MCP servers.

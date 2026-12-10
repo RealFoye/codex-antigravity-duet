@@ -35,13 +35,23 @@ Highlights:
   - One conversation goes at most 5 rounds (change it with `duet rounds <N>`), then stops: the agent must report to you and ask; if you say go on, it can ask for 5 more rounds, quoting your words. Your own `duet followup` in the terminal is never limited.
 - **Handles mismatched versions and models**: picks the newest Codex on the machine (including the one inside the desktop app), so models the desktop app can use work here too.
 
-## Install
+## Install: hand it to your agent
 
-Requires Node 22.13+, Codex (the CLI or Codex in ChatGPT.app), and the Antigravity app. Antigravity's official CLI `agy` is optional: it is used only when the app is not running.
+Copy this to Codex, Antigravity, Claude Code, or any agent that can use a terminal:
 
-1. Install dependencies:
+> Install https://github.com/RealFoye/codex-antigravity-duet on this computer. Read its README.md and docs/AGENT_START.md first and follow them. Before changing any of my config, ask me the questions in AGENT_START.md and tell me exactly what will change; wait for my OK. When you are done, run `node bin/duet.js verify` and tell me the result.
+
+The agent looks at your setup, asks you a few questions (which apps you use, whether it may change their config, where to keep duet), installs it, and runs `verify`, a self-check that starts duet the way each app will, without using any tokens. The steps it follows are in [docs/AGENT_START.md](docs/AGENT_START.md).
+
+## Install by hand
+
+Requires Node 22.13+, Codex (the CLI or Codex in ChatGPT.app), and the Antigravity app. Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
+
+1. Get duet and its dependencies. Keep the folder where it is: both apps run duet from it.
 
 ```bash
+git clone https://github.com/RealFoye/codex-antigravity-duet.git
+cd codex-antigravity-duet
 npm install
 ```
 
@@ -65,11 +75,13 @@ node bin/duet.js install
 - Adds a marked rule block at the end of `~/.codex/AGENTS.md`: when the user mentions Antigravity, use duet.
 - Creates the Antigravity plugin `~/.gemini/config/plugins/duet/` (MCP server + rules), which Antigravity loads on its own, without a restart.
 
-Then open a new Codex conversation and you are set. Check the setup:
+4. Check that it works:
 
 ```bash
-node bin/duet.js status
+node bin/duet.js verify
 ```
+
+It starts duet exactly the way Codex and Antigravity will (no model is called, no tokens are used) and ends with `Result: PASS` or `Result: FAIL`, with a fix for each problem. Then open a new Codex conversation, and you are set. `node bin/duet.js status` shows the current state at any time.
 
 To use the `duet` command from any folder, run `npm link`.
 
@@ -81,6 +93,7 @@ After pulling a new version:
 git pull
 npm install
 node bin/duet.js install
+node bin/duet.js verify
 ```
 
 `install` is safe to run again: it refreshes duet's rules on both sides to the new version and leaves your own config alone. Then:
@@ -165,6 +178,8 @@ duet apply <id>                Bring an isolated task's changes into the project
 duet discard <id>              Drop an isolated task's changes
 duet cancel <id>
 duet rounds [N]                Show / set the rounds per conversation (default 5)
+duet verify                    Self-check: PASS / FAIL, with a fix for each problem
+duet status                    Both sides' current state
 duet send --to codex "note"
 duet inbox --as antigravity
 ```

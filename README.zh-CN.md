@@ -35,13 +35,23 @@
   - 同一个会话来回最多 5 轮（`duet rounds <N>` 可改），到了就停，agent 必须先向你汇报、问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `duet followup` 不受限制。
 - **处理版本和模型不一致**：自动选用机器上版本最新的 Codex（包括桌面 App 自带的那份），所以桌面端能用的高级模型这里也能用。
 
-## 安装
+## 安装：交给你的 agent
 
-需要：Node 22.13+、Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。
+把下面这段话复制给 Codex、Antigravity、Claude Code，或者任何能用终端的 agent：
 
-1. 安装依赖：
+> 请在这台电脑上安装 https://github.com/RealFoye/codex-antigravity-duet 。先阅读它的 README.zh-CN.md 和 docs/AGENT_START.md，按里面的步骤做。改我的任何配置之前，先按 AGENT_START.md 问我几个问题，告诉我具体会改什么，等我同意再动手。装完运行 `node bin/duet.js verify`，把结果告诉我。
+
+agent 会先看看你的环境，问你几个问题（用哪些 App、能不能改它们的配置、duet 放在哪），然后安装，最后运行 `verify` 自检：按两个 App 实际的方式把 duet 启动一遍，不用任何 token。它照着做的步骤写在 [docs/AGENT_START.md](docs/AGENT_START.md)。
+
+## 手动安装
+
+需要：Node 22.13+、Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
+
+1. 下载 duet 并安装依赖。装好后别挪这个文件夹：两个 App 都从这里运行 duet。
 
 ```bash
+git clone https://github.com/RealFoye/codex-antigravity-duet.git
+cd codex-antigravity-duet
 npm install
 ```
 
@@ -65,11 +75,13 @@ node bin/duet.js install
 - 在 `~/.codex/AGENTS.md` 末尾加一段带标记的规则：用户提到 Antigravity 时用 duet。
 - 新建 Antigravity 插件 `~/.gemini/config/plugins/duet/`（MCP 服务器 + 规则），Antigravity 自动加载，不用重启。
 
-装完新开一个 Codex 对话即可使用。检查状态：
+4. 检查装好了没有：
 
 ```bash
-node bin/duet.js status
+node bin/duet.js verify
 ```
+
+它会按 Codex 和 Antigravity 实际的方式把 duet 启动一遍（不调用模型，不用 token），最后给出 `Result: PASS` 或 `Result: FAIL`，每个问题都附上解决办法。然后新开一个 Codex 对话就能用了。`node bin/duet.js status` 随时可以看当前状态。
 
 想在任意目录直接用 `duet` 命令，可以 `npm link`。
 
@@ -81,6 +93,7 @@ node bin/duet.js status
 git pull
 npm install
 node bin/duet.js install
+node bin/duet.js verify
 ```
 
 `install` 可以重复运行，它会把两边的 duet 规则刷新成新版本的写法，你自己的配置不动。然后：
@@ -165,6 +178,8 @@ duet apply <id>                把隔离任务的改动合进项目
 duet discard <id>              丢弃隔离任务的改动
 duet cancel <id>
 duet rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
+duet verify                    自检：给出 PASS / FAIL，每个问题附解决办法
+duet status                    两边的当前状态
 duet send --to codex "留言"
 duet inbox --as antigravity
 ```
