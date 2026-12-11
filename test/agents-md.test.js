@@ -18,10 +18,11 @@ function roundTrip(original) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "x"\n');
   if (original !== null) fs.writeFileSync(file, original);
-  const env = { ...process.env, HOME: home, DUET_CODEX_BIN: FAKE_CODEX };
+  // Say which agents, and use stand-ins: the result must not depend on what this machine has installed.
+  const env = { ...process.env, HOME: home, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'), DUET_CLAUDE_BIN: path.join(home, 'no-claude') };
   delete env.CODEX_HOME;
   const run = (...a) => execFileSync(process.execPath, [CLI, ...a], { env, encoding: 'utf8' });
-  run('install');
+  run('install', '--agents', 'codex,antigravity');
   const installed = fs.readFileSync(file, 'utf8');
   run('install');
   assert.equal(fs.readFileSync(file, 'utf8'), installed, 'install is idempotent');
