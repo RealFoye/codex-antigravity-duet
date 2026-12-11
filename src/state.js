@@ -4,7 +4,7 @@ import path from 'node:path';
 import { paths, ensureDir } from './paths.js';
 
 const EMPTY = {
-  bridge: { codex: false, antigravity: false },
+  bridge: { codex: false, antigravity: false, claude: false },
   codexManagedNames: [],          // [mcp_servers.*] names currently in our config.toml block
   codexSyncedSkills: [],          // folders we created under ~/.codex/skills
   codexAgentsMdCreated: false,    // ~/.codex/AGENTS.md did not exist before duet wrote its block

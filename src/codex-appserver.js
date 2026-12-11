@@ -8,7 +8,7 @@ import path from 'node:path';
 import { paths } from './paths.js';
 import readline from 'node:readline';
 
-export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.6.0' };
+export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.7.0' };
 
 export class AppServer {
   /** Spawn `<bin> app-server` and run the initialize handshake. */

@@ -1,7 +1,7 @@
 {
   "name": "codex-antigravity-duet",
-  "version": "0.6.0",
-  "description": "Codex and Antigravity working as a duet: hand tasks back and forth, review each other's work, see every conversation in both apps, and sync config. Unofficial; not affiliated with OpenAI or Google.",
+  "version": "0.7.0",
+  "description": "Codex, Antigravity and Claude Code as a duet (any two, or all three): hand tasks back and forth, review each other's work, see every conversation in the other's app, and sync config. Unofficial; not affiliated with OpenAI, Google or Anthropic.",
   "type": "module",
   "bin": {
     "duet": "bin/duet.js"

@@ -15,6 +15,9 @@ export const CLI_PATH = path.join(PROJECT_ROOT, 'bin', 'duet.js');
  * duet MCP servers that started before duet's code last changed: an app keeps running the
  * old version until it restarts the server. [{side, pid, started}] (empty if `ps` is unavailable).
  */
+/** Every duet MCP server process running now: [{side, pid, started}]. */
+export const duetServerProcesses = () => (process.env.DUET_SKIP_SERVER_CHECK === '1' ? [] : outdatedServers(Number.MAX_SAFE_INTEGER));
+
 export function outdatedServers(changedAt = null) {
   if (process.env.DUET_SKIP_SERVER_CHECK === '1' && changedAt === null) return []; // tests: ignore servers running on this machine
   let out = '';
@@ -65,6 +68,7 @@ export const paths = {
       path.join(this.geminiHome, 'GEMINI.md'),
     ];
   },
+  get claudeJson() { return path.join(home(), '.claude.json'); },
   get agDaemonDir() { return path.join(this.geminiHome, 'antigravity', 'daemon'); },
   agentapiExe: '/Applications/Antigravity.app/Contents/Resources/bin/language_server',
 };

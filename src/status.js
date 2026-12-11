@@ -3,16 +3,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { paths, codexBin, outdatedServers } from './paths.js';
+import { paths, codexBin } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
 import { describeChoice } from './models.js';
 import { findApp, appModels, describeAgQuota } from './ag-app.js';
 import { maxRounds } from './tasks.js';
-import { describeCodexQuota, quotaStopPct } from './usage.js';
+import { claudeBin, claudeInstalled } from './agents.js';
+import { loadState } from './state.js';
+import { describeCodexQuota, quotaStopPct, describeClaudeQuota } from './usage.js';
 
 const execFileP = promisify(execFile);
+
+async function claudeLines() {
+  const on = loadState().bridge.claude;
+  const cl = await claudeInfo();
+  if (!on && !cl.version) return ['Claude', '  -- not set up (Claude Code not found; Codex can still use Claude models inside Antigravity)'];
+  const mark = (ok) => (ok ? 'OK ' : '-- ');
+  return [
+    'Claude',
+    `  ${mark(cl.version)}CLI: ${cl.version ? `${cl.version} (${claudeBin()})` : 'Claude Code (claude) not found'}`,
+    `  ${mark(cl.mcp)}duet MCP server in Claude Code (${paths.claudeJson})${on ? '' : ': not set up; add it with duet install --agents …,claude'}`,
+    `     Model for tasks: ${describeChoice('claude')}`,
+    `     Usage limits: ${describeClaudeQuota() || 'not reported yet (Claude Code reports them while it works on a task)'}; duet stops handing work to Claude at ${quotaStopPct()}%`,
+  ];
+}
 
 export async function codexInfo() {
   const bin = codexBin();
@@ -36,7 +52,17 @@ export async function antigravityInfo() {
   };
 }
 
+export async function claudeInfo() {
+  if (!claudeInstalled()) return { version: null, mcp: false };
+  let version = null;
+  try { version = (await execFileP(claudeBin(), ['--version'], { timeout: 8000 })).stdout.trim(); } catch { /* did not run */ }
+  let mcp = false;
+  try { mcp = Boolean(JSON.parse(fs.readFileSync(paths.claudeJson, 'utf8')).mcpServers?.duet); } catch { /* none */ }
+  return { version, mcp };
+}
+
 export async function statusReport({ me } = {}) {
+  const { serversNeedingRestart } = await import('./verify.js');
   const [cx, ag] = await Promise.all([codexInfo(), antigravityInfo()]);
   const h = hub();
   let agQuota = null;
@@ -54,13 +80,14 @@ export async function statusReport({ me } = {}) {
     `  ${mark(ag.pluginInstalled)}duet plugin in ${paths.agPluginDir}`,
     `     Model for tasks: ${describeChoice('antigravity')}`,
     ...(agQuota ? [`     Quota in the app: ${agQuota}`] : []),
+    ...(await claudeLines()),
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
     `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (duet rounds <N> to change)`,
     `  Unread messages for Codex: ${h.unreadCount('codex')}, for Antigravity: ${h.unreadCount('antigravity')}`,
     `  Database: ${paths.hubDb}`,
   ];
-  for (const o of outdatedServers()) lines.push(`  -- ${o.side === 'codex' ? 'Codex' : 'Antigravity'} is still running duet from before the last update; ${o.side === 'codex' ? 'open a new Codex conversation' : 'restart duet in its MCP servers (or the app)'}`);
+  for (const o of await serversNeedingRestart()) lines.push(`  -- ${o.name}: ${o.detail}; ${o.fix}`);
   if (me) lines.unshift(`You are: ${me}`);
   return lines.join('\n');
 }

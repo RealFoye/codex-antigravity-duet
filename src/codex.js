@@ -13,7 +13,7 @@ import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChan
 import { fromCodex, codexTurnUsage, saveCodexQuota, saveCodexBlocked, limitTracker, quotaStopPct, when } from './usage.js';
 import { checkTask } from './check.js';
 
-const NAMES = { antigravity: 'Antigravity', user: 'the user' };
+import { PRETTY as NAMES } from './agents.js';
 
 /** How the task is framed for Codex: who sent it, what it may do, what to return. */
 function instructions(task) {

@@ -18,7 +18,7 @@ import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaO
 import { isReadOnlyCommand } from './readonly-cmd.js';
 
 const execFileP = promisify(execFile);
-const NAMES = { codex: 'Codex', user: 'the user' };
+import { PRETTY as NAMES } from './agents.js';
 
 export const AGY_INSTALL = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
 

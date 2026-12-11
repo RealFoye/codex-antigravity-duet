@@ -7,12 +7,12 @@ import { findApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, 
 import { getChoice, validate, resolveModel, agyModels } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 import { parseCheck } from './check.js';
-import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct, describeLimitUse, when } from './usage.js';
+import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct, describeLimitUse, when, claudeQuotaStop, describeClaudeQuota } from './usage.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
 export const DEFAULT_MAX_ROUNDS = 5;
-const PRETTY = { codex: 'Codex', antigravity: 'Antigravity' };
+import { PRETTY, SESSION_WORD, claudeInstalled } from './agents.js';
 const NO_HAND_ON = 'This session was itself handed a task through duet, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
 
 // ---- round limit ----------------------------------------------------------------------
@@ -59,7 +59,7 @@ function roundLimitReached(prev, round, limit) {
   ].join('\n');
 }
 
-export const otherAgent = (a) => (a === 'codex' ? 'antigravity' : a === 'antigravity' ? 'codex' : null);
+
 
 function titleFrom(prompt) {
   const first = prompt.trim().split('\n')[0];
@@ -124,6 +124,13 @@ export async function delegate(opts) {
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
   const agBackend = opts.backend || process.env.DUET_AG_BACKEND || 'auto';
+  if (to === 'claude' && !claudeInstalled()) {
+    throw new Error('Claude Code (the claude command) is not installed here. Install it, or run Claude as a model inside Antigravity (set_claude_model with via "antigravity").');
+  }
+  const claudeStop = to === 'claude' && opts.from !== 'user' ? claudeQuotaStop() : null;
+  if (claudeStop && !opts.resume_after_reset && !opts.user_approval?.trim()) {
+    throw new Error(`${claudeStop.reached ? `Stopped by duet: Claude's usage limit is reached; it resets at ${claudeStop.resetsAt}.` : `Stopped by duet: Claude reports its ${claudeStop.name} limit is ${claudeStop.usedPercent}% used${claudeStop.resetsAt ? ` (it resets ${claudeStop.resetsAt})` : ''}, and duet stops handing work to Claude at ${quotaStopPct()}% so the rest stays for the user.`} Tell the user and ask: hand it over anyway (their words as user_approval), start it by itself after the reset (resume_after_reset: true with their words as user_approval), run it as a Claude model in Antigravity instead, or do it yourself.`);
+  }
   if (to === 'antigravity' && agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
   // An explicit model/effort wins; otherwise use what the user chose for this side.
   const choice = getChoice(to);
@@ -145,6 +152,7 @@ export async function delegate(opts) {
     if (opts.resume_after_reset) startAt = Math.max(Date.now(), quotaStop.untilMs || 0) + 60000;
     else if (!approved) throw new Error(quotaReached(quotaStop));
   }
+  if (claudeStop && opts.resume_after_reset) startAt = Math.max(Date.now(), claudeStop.untilMs || 0) + 60000;
   // Antigravity reports quota per model: switch to the user's fallback model, or stop and ask.
   const agStop = to === 'antigravity' && opts.from !== 'user' && agBackend !== 'cli' ? await antigravityQuota(model, effort, opts.model ? null : choice?.fallback) : null;
   if (agStop) {
@@ -194,6 +202,7 @@ export async function delegate(opts) {
     ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
     ...((quotaStop || agStop) && approved ? { quota_override: { ...(quotaStop || { name: agStop.used.label }), waited: Boolean(startAt), user_said: approved.slice(0, 500) } } : {}),
     ...(fallbackNote ? { model_fallback: fallbackNote } : {}),
+    ...(opts.as === 'claude' ? { as_claude: true } : {}),
     ...(startAt ? { waiting_until: startAt } : {}),
   } });
   if (isolated) {
@@ -205,8 +214,9 @@ export async function delegate(opts) {
       throw e;
     }
   }
-  return startRunner(task, to === 'codex' ? '_run-codex' : '_run-agy');
+  return startRunner(task, RUNNER[to]);
 }
+const RUNNER = { codex: '_run-codex', antigravity: '_run-agy', claude: '_run-claude' };
 
 /**
  * Continue the same Codex thread / Antigravity conversation as an earlier task.
@@ -249,6 +259,7 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     // The conversation lives where it started: the app, the agy CLI, or a Codex exec/app-server thread.
     // (Antigravity tasks from before the app backend all ran with the agy CLI.)
     ...(open.meta.backend || open.to_agent === 'antigravity' ? { backend: open.meta.backend || 'cli' } : {}),
+    ...(open.meta.as_claude ? { as: 'claude' } : {}),
     parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
     round,
@@ -320,6 +331,10 @@ export function cancel(taskId) {
 /** Where the user can open this task's conversation themselves. */
 export function whereShown(task) {
   const m = task.meta || {};
+  if (task.to_agent === 'claude') {
+    return task.external_id ? `Claude Code, not listed in the Claude app by itself; to open it there: \`claude --desktop --resume ${task.external_id}\`${task.cwd ? ` (run in ${task.cwd})` : ''}, or in a terminal: \`claude --resume ${task.external_id}\`` : 'Claude Code';
+  }
+  if (m.as_claude && m.backend === 'app') return `the Antigravity app${m.ag_project ? `, project "${m.ag_project.name}"` : ''} (a Claude model in Antigravity)`;
   if (task.to_agent === 'codex') {
     if (m.backend === 'exec') return 'not in the Codex app (ran with codex exec)';
     if (m.backend === 'app-server') return `the Codex app${m.codex_project ? `, project "${m.codex_project.name}"` : ''}`;
@@ -345,14 +360,14 @@ function conversationUsage(task) {
 export function describe(task, { full = true } = {}) {
   if (!task) return 'No such task.';
   const lines = [
-    `Task ${task.id} — ${task.from_agent} → ${task.to_agent} — ${task.status.toUpperCase()}`,
+    `Task ${task.id} — ${task.from_agent} → ${task.meta?.as_claude ? 'claude (in Antigravity)' : task.to_agent} — ${task.status.toUpperCase()}`,
     `Title: ${task.title}`,
     `Access: ${task.options.allow_edits ? 'may edit files' : 'read-only'}`,
   ];
   if (task.cwd) lines.push(`Folder: ${task.cwd}`);
   const wt = task.meta.worktree;
   if (wt) lines.push(`Worktree: ${wt.path} (${wt.closed || 'changes not applied yet: task_apply / task_followup / task_discard'})`);
-  if (task.external_id) lines.push(`${task.to_agent === 'codex' ? 'Codex thread' : 'Antigravity conversation'}: ${task.external_id}`);
+  if (task.external_id) lines.push(`${SESSION_WORD[task.to_agent] || 'Session'}: ${task.external_id}`);
   const where = whereShown(task);
   if (where) lines.push(`Shown in: ${where}`);
   if (task.meta.model || task.options.model) lines.push(`Model: ${task.options.model || task.meta.model}${task.options.effort ? `, thinking ${task.options.effort}` : ''}`);
@@ -362,14 +377,19 @@ export function describe(task, { full = true } = {}) {
   }
   if (task.meta.model_fallback) lines.push(`Model switch: ${task.meta.model_fallback}`);
   if (!TERMINAL.has(task.status) && task.meta.waiting_until > Date.now()) lines.push(`Waiting: starts by itself at ${when(task.meta.waiting_until)}, after the limit resets (the user agreed)`);
-  if (task.meta.usage) lines.push(`Tokens: ${formatUsage(task.meta.usage)}`);
+  if (task.meta.usage) lines.push(`Tokens: ${formatUsage(task.meta.usage)}${task.meta.cost_usd ? `; Claude Code's cost estimate: $${task.meta.cost_usd.toFixed(2)}` : ''}`);
+  if (task.meta.model_used && task.meta.model_used !== task.options.model) lines.push(`Model used: ${task.meta.model_used}${task.options.model ? ` (asked for ${task.options.model})` : ''}`);
   const limitUse = describeLimitUse(task.meta.limit_used);
-  if (limitUse) lines.push(`Codex limits used by this task: ${limitUse}`);
+  if (limitUse) lines.push(`${PRETTY[task.to_agent] || 'Codex'} limits used by this task: ${limitUse}`);
   const chain = conversationUsage(task);
   if (chain.rounds > 1 && chain.usage) lines.push(`Tokens in this conversation so far (${chain.rounds} rounds): ${formatUsage(chain.usage)}`);
   if (task.to_agent === 'codex' && TERMINAL.has(task.status)) {
     const q = describeCodexQuota();
     if (q) lines.push(`Codex limits: ${q}`);
+  }
+  if (task.to_agent === 'claude' && TERMINAL.has(task.status)) {
+    const q = describeClaudeQuota();
+    if (q) lines.push(`Claude limits: ${q}`);
   }
   if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
   const round = roundOf(task);

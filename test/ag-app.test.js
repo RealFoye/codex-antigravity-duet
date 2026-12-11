@@ -8,6 +8,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FAKE_APP = path.join(ROOT, 'test', 'fixtures', 'fake-ag-app.mjs');
@@ -188,6 +190,26 @@ test('a model whose quota runs out mid-task is named in the error, with what the
   assert.equal(d.status, 'failed');
   assert.match(d.error, /Antigravity's quota for Model A \(High\) ran out; it resets at \d\d:\d\d[\s\S]*resume_after_reset/);
   await setQuota('M_A_HIGH', 1);
+});
+
+test('without Claude Code, Codex asks "Claude" as a Claude model in Antigravity, on Antigravity\'s quota', async () => {
+  const client = new Client({ name: 't', version: '0' });
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'bin', 'duet.js'), 'mcp', '--as', 'codex'], env: { ...process.env, DUET_CLAUDE_BIN: path.join(HOME, 'no-claude') }, stderr: 'pipe' }));
+  const textOf = (r) => r.content.map((c) => c.text).join('\n');
+  try {
+    assert.ok((await client.listTools()).tools.some((t) => t.name === 'ask_claude'));
+    const first = textOf(await client.callTool({ name: 'ask_claude', arguments: { prompt: 'Review it', cwd: REPO } }));
+    assert.match(first, /NOT STARTED[\s\S]*In Antigravity — uses Antigravity's quota, not the Claude plan:[\s\S]*claude-sonnet-5-5-medium \(Claude Sonnet 5\.5 \(Medium\)\) — 100% quota left/);
+    assert.doesNotMatch(first, /In Claude Code/, 'Claude Code is not installed here');
+    assert.match(textOf(await client.callTool({ name: 'set_claude_model', arguments: { model: 'Claude Sonnet 5.5 medium' } })), /claude-sonnet-5-5-medium \(in Antigravity, on its quota\)/);
+    const r = textOf(await client.callTool({ name: 'ask_claude', arguments: { prompt: 'Review it', cwd: REPO, wait_seconds: 20 } }));
+    assert.match(r, /codex → claude \(in Antigravity\) — DONE/);
+    assert.match(r, /model=M_CLAUDE/);
+    assert.match(r, /Shown in: the Antigravity app, project "proj111" \(a Claude model in Antigravity\)/);
+  } finally {
+    await client.close();
+    hubMod.hub().setPref('model.claude', null);
+  }
 });
 
 test('cancel stops the conversation in the app', async () => {

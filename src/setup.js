@@ -5,6 +5,9 @@ import path from 'node:path';
 import { paths, ensureDir, nodeBin, CLI_PATH } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
+import { spawnSync } from 'node:child_process';
+import { AGENTS, PRETTY, peersOf, installedAgents, claudeBin, claudeInstalled } from './agents.js';
+import { agyInstalled } from './agy.js';
 
 const PLUGIN_MARKER = '.duet-managed';
 const SKILL_MARKER = '.duet-synced';
@@ -41,83 +44,50 @@ export function bridgeAntigravityDef() {
   };
 }
 
-const BRIDGE_RULE = `---
-trigger: always_on
----
+// ---- the rules each agent gets: when and how to use duet, for the agents set up here ----------
 
-# duet: Codex bridge
+const CLI_OF = { codex: 'the `codex` command-line tool (it may be outdated, and its result is not tracked)', antigravity: 'the `agy` CLI or the Antigravity app', claude: 'the `claude` CLI' };
+const SHOWN = {
+  codex: 'The task appears as its own thread in the Codex app, in the project of `cwd` (created if missing), so the user can open it there, watch it and continue it. Tell the user so when you hand something over.',
+  antigravity: 'When the Antigravity app is running, the task appears as its own conversation in the app, in the project of `cwd` (created if missing). Tell the user so. (If the app is closed, it runs with the agy CLI and is not shown in the app.)',
+  claude: 'Claude runs in Claude Code (on the user\'s Claude plan) or, from Codex, as a Claude model inside Antigravity (on Antigravity\'s quota); the first `ask_claude` lets the user choose. A Claude Code session can be opened with `claude --resume <id>`.',
+};
+const wrap = (text, indent = '  ') => {
+  const out = [];
+  let line = '';
+  for (const word of text.split(' ')) {
+    if (line && (line + ' ' + word).length > 112) { out.push(line); line = indent + word; } else line = line ? `${line} ${word}` : word;
+  }
+  if (line) out.push(line);
+  return out.join('\n');
+};
 
-You are connected to OpenAI Codex, another coding agent on this machine, through the duet MCP tools
-(server \`duet_bridge\`). The user does not need to say "duet".
+/** The rules for `me`, for the peers set up on this machine. */
+export function ruleBody(me, peers) {
+  const P = (p) => PRETTY[p];
+  const list = peers.length > 1 ? `${peers.slice(0, -1).map(P).join(', ')} and ${P(peers.at(-1))}` : P(peers[0]);
+  const bullets = [
+    ...peers.map((p) => `- Whenever the user mentions ${P(p)} in any way ("让 ${P(p)}…", "问问 ${P(p)}", "交给 ${P(p)}", "let ${P(p)}…"), use \`ask_${p}\` with the project folder as \`cwd\`, then \`task_wait\` for the result. Do not run ${CLI_OF[p]} yourself. ${SHOWN[p]}`),
+    '- The other agent works read-only by default. Pass `allow_edits: true` only when the user asked for changes.',
+    '- Write the prompt as a brief, since the other agent cannot see your conversation: the user\'s request in their own words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).',
+    '- When a command shows whether the work is right (`npm test`, `pytest`, `cargo test` …), pass it as `check`: duet runs it after the work is done and adds PASSED/FAILED with the output, so you review with evidence.',
+    '- Models: the first `ask_<agent>` lists that agent\'s models and thinking levels instead of starting. Show them to the user, let the user choose, save it with `set_<agent>_model`, then ask again. When the user wants another model or thinking level later ("换成 …", "思考等级调高"), call `set_<agent>_model`; `<agent>_models` lists them.',
+    '- To discuss or challenge an answer, use `task_followup` on the finished task: it continues the same session, so the other agent keeps its context. Report the outcome of the discussion to the user.',
+    '- "It writes, you review" (让它写/改，你来审查): call `ask_<agent>` with `isolate: true`. The other agent works in a separate git worktree and the result includes the diff. Review it yourself; if it is not good, send concrete changes with `task_followup` (same worktree, it redoes it); repeat until it is good, then `task_apply` brings it into the project (or `task_discard` drops it). Tell the user what you accepted and why.',
+    '- Results show the tokens each task used. When duet stops for a usage limit or quota, tell the user and ask: wait and continue by itself after the reset (`resume_after_reset: true` with their words as `user_approval`), another model, or do it yourself.',
+    peers.includes('antigravity') || (me === 'codex' && peers.includes('claude')) ? '- Antigravity\'s quota is per model. When the chosen model has none left, duet uses the user\'s fallback model (`set_antigravity_model` with `fallback`, e.g. a Claude model when Gemini runs out) or stops and lists the models that still have quota: tell the user and ask.' : '',
+    '- Round limit: one conversation (a task and its follow-ups) may have a few rounds (5 by default). Then duet refuses more `task_followup`: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call `task_followup` with `user_approval` set to the user\'s words. Never start a new task to get around the limit.',
+    '- If a prompt starts with `[duet task <id>]`, another agent handed that task to you: do it; your final message is returned automatically, so make it a complete report. Never hand such a task on.',
+    '- `read_inbox` shows notes other agents left for you; `send_message` leaves one.',
+  ].filter(Boolean).map((b) => wrap(b));
+  return {
+    title: `duet: ${list} bridge`,
+    text: [`You are connected to ${list}, ${peers.length > 1 ? 'other coding agents' : 'another coding agent'} on this machine, through the duet MCP tools${me === 'antigravity' ? ' (server `duet_bridge`)' : ''}. The user does not need to say "duet".`, '', ...bullets].join('\n'),
+  };
+}
 
-- Whenever the user mentions Codex in any way ("让 Codex…", "问问 Codex", "交给 Codex", "用 Codex 审查/写/查…",
-  "let Codex…"), use the \`ask_codex\` tool with the project folder as \`cwd\`, then \`task_wait\` for the result.
-  Do not run the \`codex\` command-line tool yourself: it may be an outdated version, and its result is not tracked.
-- Codex works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
-- Write the prompt as a brief, since Codex cannot see your conversation: the user's request in their own words,
-  the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).
-- When a command shows whether the work is right (\`npm test\`, \`pytest\`, \`cargo test\` …), pass it as \`check\`:
-  duet runs it after Codex finishes and adds PASSED/FAILED with the output, so you review with evidence.
-- Results show the tokens each task used and how much of Codex's usage limits is used. Near a limit duet stops
-  handing work to Codex: tell the user, and go on only with their words as \`user_approval\`.
-- The task appears as its own thread in the Codex app, in the project of \`cwd\` (created if missing), so the user
-  can open it there, watch it and continue it. Tell the user so when you hand something over.
-- Models: the first \`ask_codex\` lists Codex's models and thinking levels instead of starting. Show them to the
-  user, let the user choose, save it with \`set_codex_model\`, then ask again. When the user wants another model or
-  thinking level later ("换成 gpt-6.2-sol", "思考等级调高"), call \`set_codex_model\`; \`codex_models\` lists them.
-- To discuss or challenge Codex's answer, use \`task_followup\` on the finished task: it continues the same
-  Codex session, so Codex keeps its context. Report the outcome of the discussion to the user.
-- "Codex writes, you review" (让 Codex 写/改，你来审查): call \`ask_codex\` with \`isolate: true\`. Codex works in a
-  separate git worktree and the result includes the diff. Review it yourself; if it is not good, send concrete
-  changes with \`task_followup\` (same worktree, Codex redoes it); repeat until it is good, then \`task_apply\`
-  brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted and why.
-- When duet stops for a usage limit, tell the user and ask: wait and continue by itself after the reset
-  (\`resume_after_reset: true\` with their words as \`user_approval\`), another model, or do it yourself.
-- Round limit: one conversation with Codex (a task and its follow-ups) may have a few rounds (5 by default).
-  Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not converged,
-  and ask whether to keep going.
-  Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words. Never start a
-  new task to get around the limit.
-- If a prompt starts with \`[duet task <id>]\`, Codex handed that task to you: do it; your final answer is
-  returned to Codex automatically. Never hand such a task back to Codex.
-- \`read_inbox\` shows notes Codex left for you; \`send_message\` leaves one for Codex.
-`;
-
-const CODEX_RULE = `## duet: Antigravity bridge
-
-You are connected to Google Antigravity, another coding agent on this machine, through the duet MCP tools.
-The user does not need to say "duet".
-
-- Whenever the user mentions Antigravity in any way ("让 Antigravity…", "问问 Antigravity", "交给 Antigravity",
-  "let Antigravity…"), use the \`ask_antigravity\` tool with the project folder as \`cwd\`, then \`task_wait\` for
-  the result. Do not run the \`agy\` CLI or drive the Antigravity app yourself.
-- Antigravity works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
-- Write the prompt as a brief, since Antigravity cannot see your conversation: the user's request in their own
-  words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).
-- When a command shows whether the work is right (\`npm test\`, \`pytest\`, \`cargo test\` …), pass it as \`check\`:
-  duet runs it after Antigravity finishes and adds PASSED/FAILED with the output, so you review with evidence.
-- When the Antigravity app is running, the task appears as its own conversation in the app, in the project of
-  \`cwd\` (created if missing), so the user can open it there, watch it and continue it. Tell the user so when you
-  hand something over. (If the app is closed, it runs with the agy CLI instead and is not shown in the app.)
-- Models: the first \`ask_antigravity\` lists Antigravity's models and thinking levels instead of starting. Show them
-  to the user, let the user choose, save it with \`set_antigravity_model\`, then ask again. When the user wants another
-  model or thinking level later, call \`set_antigravity_model\`; \`antigravity_models\` lists them.
-- To discuss or challenge Antigravity's answer, use \`task_followup\` on the finished task: it continues the same
-  Antigravity conversation. Report the outcome of the discussion to the user.
-- "Antigravity writes, you review" (让 Antigravity 写/改，你来审查): call \`ask_antigravity\` with \`isolate: true\`.
-  Antigravity works in a separate git worktree and the result includes the diff. Review it yourself; if it is not
-  good, send concrete changes with \`task_followup\` (same worktree, Antigravity redoes it); repeat until it is good,
-  then \`task_apply\` brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted.
-- Antigravity's quota is per model. When the chosen model has none left, duet uses the user's fallback model
-  (\`set_antigravity_model\` with \`fallback\`, e.g. a Claude model when Gemini runs out) or stops and lists the
-  models that still have quota: tell the user and ask (another model, a fallback, or \`resume_after_reset\`).
-- Round limit: one conversation with Antigravity (a task and its follow-ups) may have a few rounds (5 by
-  default). Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not
-  converged, and ask whether to keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
-  Never start a new task to get around the limit.
-- If a prompt starts with \`[duet task <id>]\`, Antigravity handed that task to you; your final message is
-  returned to it automatically, so make it a complete report.
-- \`read_inbox\` shows notes Antigravity left for you; \`send_message\` leaves one for Antigravity.`;
+const agRule = (peers) => { const r = ruleBody('antigravity', peers); return `---\ntrigger: always_on\n---\n\n# ${r.title}\n\n${r.text}\n`; };
+const codexRule = (peers) => { const r = ruleBody('codex', peers); return `## ${r.title}\n\n${r.text}`; };
 
 // ---- small fs helpers ------------------------------------------------------
 
@@ -207,7 +177,7 @@ function renderCodex(state, log) {
     .map((r) => ({ ...r, text: readIfExists(r.src)?.trim() }))
     .filter((r) => r.text);
   const parts = [
-    ...(state.bridge.codex ? [CODEX_RULE] : []),
+    ...(state.bridge.codex && peersOf('codex', installedAgents(state)).length ? [codexRule(peersOf('codex', installedAgents(state)))] : []),
     ...syncedRules.map((r) => `<!-- synced from ${r.src} -->\n${r.text}`),
   ];
   const base = cur === null ? '' : stripMdBlock(cur);
@@ -252,7 +222,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'duet',
     displayName: 'Codex bridge (duet)',
-    version: '0.6.0',
+    version: '0.7.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 
@@ -261,7 +231,8 @@ function renderAntigravity(state, log) {
   Object.assign(mcpServers, s.servers);
   if (Object.keys(mcpServers).length) fs.writeFileSync(path.join(tmp, 'mcp_config.json'), JSON.stringify({ mcpServers }, null, 2) + '\n');
 
-  if (state.bridge.antigravity) writeFileAtomic(path.join(tmp, 'rules', 'duet-bridge.md'), BRIDGE_RULE);
+  const agPeers = peersOf('antigravity', installedAgents(state));
+  if (state.bridge.antigravity && agPeers.length) writeFileAtomic(path.join(tmp, 'rules', 'duet-bridge.md'), agRule(agPeers));
   for (const r of s.rules) {
     const raw = readIfExists(r.src);
     if (!raw?.trim()) continue;
@@ -297,23 +268,67 @@ function renderAntigravity(state, log) {
 
 // ---- public -------------------------------------------------------------------
 
+// ---- Claude Code side ----------------------------------------------------------
+
+export function bridgeClaudeDef() {
+  const def = bridgeAntigravityDef();
+  return { type: 'stdio', command: def.command, args: [...NODE_ARGS, CLI_PATH, 'mcp', '--as', 'claude'], env: def.env };
+}
+
+/** Add or remove duet's MCP server in Claude Code (user scope), through Claude Code's own `claude mcp`. */
+function renderClaude(state, log) {
+  const bin = claudeBin();
+  if (state.bridge.claude) {
+    if (!fs.existsSync(bin)) throw new Error(`Claude Code (the claude command) was not found${process.env.DUET_CLAUDE_BIN ? ` at ${bin}` : ''}. Install it first, or leave Claude out (--agents codex,antigravity).`);
+    spawnSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 }); // replace an older entry
+    const r = spawnSync(bin, ['mcp', 'add-json', '-s', 'user', 'duet', JSON.stringify(bridgeClaudeDef())], { encoding: 'utf8', timeout: 60000 });
+    if (r.status !== 0) throw new Error(`claude mcp add-json failed: ${(r.stderr || r.stdout || r.error?.message || '').trim().slice(0, 300)}`);
+    state.claudeMcpAdded = true;
+    log('Claude Code: duet MCP server added (user scope, in ~/.claude.json; your CLAUDE.md is not touched)');
+  } else if (state.claudeMcpAdded) {
+    if (fs.existsSync(bin)) spawnSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 });
+    state.claudeMcpAdded = false;
+    log('Claude Code: duet MCP server removed');
+  }
+}
+
+// ---- public -------------------------------------------------------------------
+
 export function render(state, log = console.log) {
   renderCodex(state, log);
   renderAntigravity(state, log);
+  renderClaude(state, log);
   saveState(state);
 }
 
-export function install({ codex = true, antigravity = true } = {}, log = console.log) {
+/** The agents found on this machine, for a first install without --agents. */
+export function detectAgents() {
+  const found = ['codex'];
+  if (agyInstalled() || fs.existsSync('/Applications/Antigravity.app') || fs.existsSync(paths.agDaemonDir)) found.push('antigravity');
+  if (claudeInstalled()) found.push('claude');
+  return found;
+}
+
+/**
+ * Set duet up for `agents` (any two or all three). Without a list: keep what is set up
+ * already, or, the first time, use the agents found on this machine.
+ */
+export function install({ agents = null } = {}, log = console.log) {
   const state = loadState();
-  if (codex) state.bridge.codex = true;
-  if (antigravity) state.bridge.antigravity = true;
+  const current = AGENTS.filter((a) => state.bridge[a]);
+  const want = agents || (current.length ? current : detectAgents());
+  const unknown = want.filter((a) => !AGENTS.includes(a));
+  if (unknown.length) throw new Error(`Unknown agent(s): ${unknown.join(', ')}. Choose from: ${AGENTS.join(', ')}.`);
+  if (want.length < 1) throw new Error('Choose at least one agent.');
+  for (const a of AGENTS) state.bridge[a] = want.includes(a);
+  log(`Setting duet up for: ${want.map((a) => PRETTY[a]).join(', ')}${want.length === 1 ? ' (with one agent it can only reach Claude inside Antigravity, or nothing; add another with --agents)' : ''}`);
   render(state, log);
   return state;
 }
 
 export function uninstall({ purge = false } = {}, log = console.log) {
   const state = loadState();
-  state.bridge = { codex: false, antigravity: false };
+  state.bridge = { codex: false, antigravity: false, claude: false };
   state.sync.toAntigravity = { servers: {}, skills: [], rules: [] };
   state.sync.toCodex = { servers: {}, skills: [], rules: [] };
   render(state, log);

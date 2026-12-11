@@ -1,5 +1,21 @@
 # Changelog / 更新日志
 
+## 0.7.0 — 2026-12-11
+
+- **Claude Code joins: any two of Codex, Antigravity and Claude, or all three.** `install --agents codex,antigravity,claude` (or any two) sets duet up for those; running `install` again keeps the choice. Each app only gets `ask_<agent>` tools for the others that are set up. duet is added to Claude Code with its own `claude mcp add-json` (user scope); `CLAUDE.md` is not touched.
+- **Tasks for Claude** run headless with `claude -p`: read-only in plan mode, edits in auto mode, and nothing waits for approval (whatever would ask is denied). The session is named "[Codex] …" and follow-ups resume it. Results show tokens, Claude Code's cost estimate, the model that actually ran, and how much of the Claude plan's 5-hour and weekly limits the task used; at 90% an agent's task is stopped, and when the limit is reached duet waits for the reset (`resume_after_reset` works here too).
+- **"Claude" on the Claude plan or on Antigravity's quota.** From Codex, "have Claude do it" runs in Claude Code or as a Claude model inside Antigravity; the user chooses once (`claude_models` lists both). Without Claude Code it goes through Antigravity.
+- Claude Code sessions duet starts are not listed in the Claude app by themselves; results give `claude --desktop --resume <id>` to open one there.
+- **Updates without restarts.** The duet server each app keeps running now only passes calls on: every call runs in a fresh process with the code on disk, and when duet's tools change the app is told to reload them. `duet update` (`--check` to look first) pulls the new version, runs `npm ci` if dependencies changed, then `install` and `verify`. `verify` asks for a restart only when one is really needed (once, coming from an older version).
+
+中文：
+
+- **加入 Claude Code：Codex、Antigravity、Claude 任选两个或三个都用**。`install --agents codex,antigravity,claude`（或其中两个）按选择安装；再运行 `install` 保持原来的选择。每个 App 里只出现已装上的对方的 `ask_<agent>` 工具。duet 用 Claude Code 自带的 `claude mcp add-json` 加入（用户级），不改 `CLAUDE.md`。
+- **给 Claude 的任务**用 `claude -p` 在后台跑：只读用计划模式，改文件用自动模式，全程不等人批准（需要批准的一律拒绝）。会话名是“[Codex] …”，打回重做接着同一个会话。结果里写明 token、Claude Code 的花费估算、实际运行的模型，以及这个任务用掉了多少 Claude 套餐的 5 小时和每周额度；到 90% 时 agent 派的任务会停下，额度用完时 duet 等到恢复（同样支持 `resume_after_reset`）。
+- **“Claude”用 Claude 套餐还是 Antigravity 的额度**：在 Codex 里说“让 Claude 做”，可以走 Claude Code，也可以走 Antigravity 里的 Claude 模型；第一次由用户选（`claude_models` 两种都列出）。没装 Claude Code 时走 Antigravity。
+- duet 启动的 Claude Code 会话不会自动出现在 Claude App 里；结果里给出 `claude --desktop --resume <编号>`，可以在 App 里打开。
+- **更新不用重启**：每个 App 里常驻的 duet 只负责转话，每次调用都在新进程里用磁盘上最新的代码处理；工具有变化时通知 App 刷新。`duet update`（先看用 `--check`）拉取新版本，依赖变了就 `npm ci`，再 `install` 和 `verify`。只有真正需要时 `verify` 才会提醒重启（从旧版本升级上来时需要一次）。
+
 ## 0.6.0 — 2026-12-11
 
 Fixes for problems found in real use, and more control over quota.

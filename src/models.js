@@ -11,7 +11,7 @@ import { slugOfLabel } from './ag-app.js';
 
 const TTL_MS = 6 * 3600 * 1000;
 export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
+import { PRETTY as pretty, claudeInstalled, installedAgents } from './agents.js';
 
 let lastListError = null;
 
@@ -97,7 +97,30 @@ export function agyModels() {
   } catch { return null; }
 }
 
-export const modelsFor = (agent) => (agent === 'codex' ? codexModels() : agyModels());
+// Claude Code takes an alias for the latest model of each kind (or a full model name).
+export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const CLAUDE_CODE_MODELS = [
+  { slug: 'fable', name: 'Claude Fable 5.2', description: 'The most capable; uses the plan fastest.' },
+  { slug: 'opus', name: 'Claude Opus 5.5', description: 'Strong reasoning and coding.' },
+  { slug: 'sonnet', name: 'Claude Sonnet 5.5', description: 'Balanced: good for most handed-over work.' },
+  { slug: 'haiku', name: 'Claude Haiku 5.5', description: 'Fast and light, for simple tasks.' },
+].map((m) => ({ ...m, efforts: CLAUDE_EFFORTS, defaultEffort: null }));
+
+/** Claude models offered inside Antigravity (they use Antigravity's quota). */
+export const agClaudeModels = () => (agyModels() || []).filter((m) => /claude/i.test(`${m.slug} ${m.name}`));
+
+export const modelsFor = (agent) => (agent === 'codex' ? codexModels() : agent === 'claude' ? [...CLAUDE_CODE_MODELS, ...agClaudeModels()] : agyModels());
+
+/**
+ * Where "Claude" can run for `me`: in Claude Code (the user's Claude plan) and/or as a Claude
+ * model inside Antigravity (Antigravity's quota; only from Codex, since Antigravity cannot hand
+ * work to itself). `chosen` is the user's pick, or the only route there is.
+ */
+export function claudeRoutes(me, { code = claudeInstalled(), ag = me === 'codex' && installedAgents().includes('antigravity') } = {}) {
+  const via = getChoice('claude')?.via;
+  const chosen = !code && ag ? 'antigravity' : code && !ag ? 'claude-code' : (via === 'antigravity' && ag ? 'antigravity' : 'claude-code');
+  return { code, ag, chosen };
+}
 
 // ---- the user's choice ----------------------------------------------------------
 
@@ -110,19 +133,36 @@ export function getChoice(agent) {
  * Save the user's choice. `fallback` (optional) is a model to switch to when the chosen one's
  * quota is used up (Antigravity reports quota per model); "" or "none" removes it, omitted keeps it.
  */
-export function setChoice(agent, { model, effort, fallback }) {
+export function setChoice(agent, { model, effort, fallback, via, me }) {
   const norm = (v) => (v && v !== 'default' ? v : null);
   const choice = { model: norm(resolveModel(agent, model)), effort: norm(effort) };
+  if (agent === 'claude') {
+    // A Claude model from Antigravity's list means "run Claude inside Antigravity".
+    const inAg = agClaudeModels().some((m) => m.slug === choice.model);
+    const routes = claudeRoutes(me || 'codex');
+    choice.via = via || (inAg ? 'antigravity' : 'claude-code');
+    if (choice.via === 'antigravity' && !routes.ag) throw new Error('Claude inside Antigravity can only be used from Codex, with Antigravity set up.');
+    if (choice.via === 'claude-code' && !routes.code) throw new Error('Claude Code is not installed here; choose one of the Claude models in Antigravity instead.');
+  }
   validate(agent, choice);
   const prev = getChoice(agent);
   let fb = fallback === undefined ? prev?.fallback || null : (fallback && fallback !== 'none' ? resolveModel(agent, fallback) : null);
-  if (fb) validate(agent, { model: fb });
+  if (fb) validate(agent, { model: fb, via: choice.via });
   hub().setPref(`model.${agent}`, { ...choice, ...(fb ? { fallback: fb } : {}), chosen_at: new Date().toISOString() });
   return { ...choice, fallback: fb };
 }
 
 /** Throw a helpful error if this model/effort is not available on that side. */
-export function validate(agent, { model, effort }) {
+export function validate(agent, { model, effort, via }) {
+  if (agent === 'claude') {
+    // Claude Code also takes full model names (claude-…); Antigravity's Claude models are checked against its list.
+    if (via === 'antigravity') return validate('antigravity', { model, effort });
+    if (model && !CLAUDE_CODE_MODELS.some((m) => m.slug === model) && !/^claude-/.test(model)) {
+      throw new Error(`Claude Code model "${model}" is not known. Use ${CLAUDE_CODE_MODELS.map((m) => m.slug).join(', ')} or a full model name (claude-…).`);
+    }
+    if (effort && !CLAUDE_EFFORTS.includes(effort)) throw new Error(`Thinking level "${effort}" is not available. Choose one of: ${CLAUDE_EFFORTS.join(', ')}.`);
+    return;
+  }
   const models = modelsFor(agent);
   const found = model && models?.find((m) => m.slug === model);
   if (model && models?.length && !found) {
@@ -141,6 +181,10 @@ export function validate(agent, { model, effort }) {
 
 export function describeChoice(agent, choice = getChoice(agent)) {
   if (!choice) return 'not chosen yet';
+  if (agent === 'claude') {
+    const where = choice.via === 'antigravity' ? 'in Antigravity, on its quota' : 'in Claude Code, on the Claude plan';
+    return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''} (${where})${choice.fallback ? `; fallback: ${choice.fallback}` : ''}`;
+  }
   if (agent === 'codex' && !choice.model) {
     const cfg = readCodexConfig().data || {};
     return `default (${cfg.model || 'Codex default'}${choice.effort || cfg.model_reasoning_effort ? `, thinking ${choice.effort || cfg.model_reasoning_effort}` : ''})`;
@@ -148,8 +192,20 @@ export function describeChoice(agent, choice = getChoice(agent)) {
   return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''}${choice.fallback ? `; fallback when its quota is used up: ${choice.fallback}` : ''}`;
 }
 
+/** Quota per Antigravity model, as the app last reported it (refreshed when a task or a model list asks the app). */
+function agQuotaByLabel() {
+  try {
+    const c = JSON.parse(fs.readFileSync(path.join(paths.duetHome, 'ag-app-models.json'), 'utf8'));
+    if (Date.now() - c.at < 15 * 60 * 1000) return Object.fromEntries(c.models.filter((m) => m.quota).map((m) => [m.label, m.quota]));
+  } catch { /* not known */ }
+  return {};
+}
+const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const quotaLeft = (q) => (!q ? '' : q.remaining > 0 ? ` — ${Math.round(q.remaining * 100)}% quota left` : ` — quota used up${q.resetsAt ? `, resets ${hhmm(q.resetsAt)}` : ''}`);
+
 /** The list an agent shows the user when they need to pick. */
-export function formatOptions(agent) {
+export function formatOptions(agent, { me } = {}) {
+  if (agent === 'claude') return formatClaudeOptions(me || 'codex');
   const models = modelsFor(agent);
   const lines = [`${pretty[agent]} models (current choice: ${describeChoice(agent)}):`];
   if (!models?.length) {
@@ -160,22 +216,36 @@ export function formatOptions(agent) {
       if (m.efforts.length) lines.push(`      thinking levels: ${m.efforts.join(', ')}${m.defaultEffort ? ` (default ${m.defaultEffort})` : ''}`);
     }
   } else {
-    // Quota per model, as the Antigravity app last reported it (refreshed when a task or this list asks the app).
-    let quota = {};
-    try {
-      const c = JSON.parse(fs.readFileSync(path.join(paths.duetHome, 'ag-app-models.json'), 'utf8'));
-      if (Date.now() - c.at < 15 * 60 * 1000) quota = Object.fromEntries(c.models.filter((m) => m.quota).map((m) => [m.label, m.quota]));
-    } catch { /* not known */ }
-    const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
-    const left = (q) => (!q ? '' : q.remaining > 0 ? ` — ${Math.round(q.remaining * 100)}% quota left` : ` — quota used up${q.resetsAt ? `, resets ${hm(q.resetsAt)}` : ''}`);
-    for (const m of models) lines.push(`  - ${m.slug} (${m.name})${left(quota[m.name])}`);
+    const quota = agQuotaByLabel();
+    for (const m of models) lines.push(`  - ${m.slug} (${m.name})${quotaLeft(quota[m.name])}`);
     lines.push(`  Thinking level: most models come in variants (…-low / -medium / -high / -xhigh); pick the variant.`);
     lines.push(`  An explicit level can also be set: ${AGY_EFFORTS.join(', ')}.`);
   }
-  lines.push('  Or "default" to use the tool\'s own default.');
-  lines.push('');
-  lines.push('Tell the user when they choose: the most capable models and the highest thinking levels use the quota much faster');
-  lines.push('(one big task at the top level can take a large part of a 5-hour limit). For routine work handed over, a fast');
-  lines.push('model at low or medium is usually enough; keep the top ones for hard problems. Each task\'s result shows what it used.');
+  lines.push('  Or "default" to use the tool\'s own default.', '', ...COST_NOTE);
+  return lines.join('\n');
+}
+
+const COST_NOTE = [
+  'Tell the user when they choose: the most capable models and the highest thinking levels use the quota much faster',
+  '(one big task at the top level can take a large part of a 5-hour limit). For routine work handed over, a fast',
+  'model at low or medium is usually enough; keep the top ones for hard problems. Each task\'s result shows what it used.',
+];
+
+function formatClaudeOptions(me) {
+  const { code, ag } = claudeRoutes(me);
+  const lines = [`Claude models (current choice: ${describeChoice('claude')}):`];
+  if (code) {
+    lines.push('  In Claude Code — uses the user\'s Claude plan:');
+    for (const m of CLAUDE_CODE_MODELS) lines.push(`  - ${m.slug} (${m.name}): ${m.description}`);
+    lines.push(`      thinking levels: ${CLAUDE_EFFORTS.join(', ')}`);
+  }
+  if (ag) {
+    const quota = agQuotaByLabel();
+    const list = agClaudeModels();
+    lines.push(`  In Antigravity — uses Antigravity's quota, not the Claude plan${list.length ? ':' : ' (no Claude models listed right now)'}`);
+    for (const m of list) lines.push(`  - ${m.slug} (${m.name})${quotaLeft(quota[m.name])}`);
+  }
+  if (code && ag) lines.push('  Ask the user which to use: their Claude plan (Claude Code) or Antigravity\'s quota. The choice is remembered; set_claude_model changes it.');
+  lines.push('  Or "default" for Claude Code\'s own default.', '', ...COST_NOTE);
   return lines.join('\n');
 }

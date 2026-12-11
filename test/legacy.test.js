@@ -14,7 +14,7 @@ import { parse } from 'smol-toml';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'duet.js');
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-legacy-'));
-const env = { ...process.env, HOME, DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'), DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'), DUET_AG_DAEMON_DIR: path.join(HOME, 'no-app') };
+const env = { ...process.env, HOME, DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'), DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'), DUET_AG_DAEMON_DIR: path.join(HOME, 'no-app'), DUET_CLAUDE_BIN: path.join(HOME, 'no-claude') };
 for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED']) delete env[k];
 const cli = (...args) => execFileSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8' });
 const at = (rel) => path.join(HOME, rel);
@@ -78,7 +78,7 @@ test('install moves an old cxag setup over to duet, once', () => {
   const md = fs.readFileSync(at('.codex/AGENTS.md'), 'utf8');
   assert.match(md, /^# My rules\nBe brief\.\n/);
   assert.doesNotMatch(md, /cxag/);
-  assert.match(md, /## duet: Antigravity bridge/);
+  assert.match(md, /## duet: Antigravity( and Claude)? bridge/);
 
   assert.ok(!fs.existsSync(at('.gemini/config/plugins/cxag')), 'the cxag plugin is gone');
   assert.ok(fs.existsSync(at('.gemini/config/plugins/duet/rules/duet-bridge.md')));

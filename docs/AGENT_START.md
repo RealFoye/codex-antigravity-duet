@@ -3,11 +3,11 @@
 You are an AI agent (Codex, Antigravity, Claude Code, …) and a user asked you to install
 [codex-antigravity-duet](https://github.com/RealFoye/codex-antigravity-duet). Follow these phases in order.
 
-duet connects OpenAI Codex and Google Antigravity: each can hand tasks to the other, review the
-other's work, and every handed-over conversation shows up in both apps. It is a Node.js MCP server
-that `install` adds to both apps' config.
+duet connects OpenAI Codex, Google Antigravity and Claude Code (any two, or all three): each can hand
+tasks to the others, review their work, and handed-over conversations show up in the other's app. It is a
+Node.js MCP server that `install` adds to each agent's config.
 
-**Never skip phase 1.** `install` changes the user's Codex and Antigravity config, so the user decides first.
+**Never skip phase 1.** `install` changes the user's Codex, Antigravity and Claude Code config, so the user decides first.
 
 ---
 
@@ -19,18 +19,22 @@ Look at the machine; these commands change nothing:
 node --version                        # needs 22.13 or newer
 command -v codex; ls /Applications | grep -i -E "codex|chatgpt|antigravity"
 command -v agy                        # Antigravity's CLI; optional
+command -v claude && claude --version # Claude Code
 ls ~/.cxag 2>/dev/null                # an old install under duet's old name, cxag
 ```
 
 Then ask the user, in one message, in their language:
 
-1. **Which apps do they use?** Codex (the app or the CLI) and Antigravity (the app, or its `agy` CLI).
-   duet needs both to be useful. If they use only one side for now, install only that side
-   (`--codex-only` / `--antigravity-only`).
+1. **Which agents do they use?** Codex (the app or the CLI), Antigravity (the app, or its `agy` CLI) and
+   Claude Code (the `claude` CLI). duet connects any two of them, or all three; install only the ones they
+   use (`--agents codex,claude` and so on). If they use Codex and Antigravity but not Claude Code, Codex can
+   still ask "Claude" as a Claude model inside Antigravity, on Antigravity's quota.
 2. **Is it OK to change these?** Tell them exactly what `install` does:
    - adds a marked `[mcp_servers.duet]` block to `~/.codex/config.toml` (backed up first, nothing else in the file changes);
    - adds a marked rule block to `~/.codex/AGENTS.md` (their own text stays);
    - creates the Antigravity plugin folder `~/.gemini/config/plugins/duet/`;
+   - adds the duet MCP server to Claude Code with `claude mcp add-json -s user duet …` (in `~/.claude.json`;
+     their `CLAUDE.md` is not touched);
    - keeps its own data in `~/.duet/`.
    Everything can be removed with `node bin/duet.js uninstall`.
 3. **Where should the duet folder live?** Both apps run duet from this folder, so it must stay where
@@ -58,7 +62,7 @@ If `~/.cxag` exists, also tell them: duet used to be called cxag, and `install` 
 git clone https://github.com/RealFoye/codex-antigravity-duet.git <the folder the user chose>
 cd <that folder>
 npm install
-node bin/duet.js install            # or: --codex-only / --antigravity-only
+node bin/duet.js install --agents <the ones they use, e.g. codex,antigravity,claude>
 ```
 
 - `npm install` succeeds without errors (warnings about funding or audits are fine).
@@ -92,6 +96,7 @@ Common results:
 | `FAIL Node.js … too old` | Install Node.js 22.13 or newer, then run `install` again so the apps use it |
 | `FAIL Codex …` | Codex is not found. Install it, or set `DUET_CODEX_BIN` to its `codex` binary and run `install` again |
 | `FAIL … points to … which does not exist` | The duet folder moved. Run `node bin/duet.js install` from where it is now |
+| `FAIL Claude Code …` | The `claude` command was not found: install Claude Code, or leave Claude out with `--agents` |
 | `WARN Antigravity app: not running` | Fine for now; tasks for Antigravity show up in the app only while it is open |
 | `FAIL/WARN Antigravity app … local interface does not answer` | Ask the user to restart the Antigravity app; if it persists, tasks for Antigravity fall back to the `agy` CLI |
 | `WARN Old cxag setup` | Run `node bin/duet.js install` again; it moves cxag over |
@@ -104,12 +109,16 @@ Tell them, briefly:
 
 - where duet is installed, and that `verify` passed (or what is left);
 - what changed in their config, and where the backup of `config.toml` is (`~/.duet/backups/`);
-- **what they must do now**: open a new Codex conversation, and in Antigravity restart duet in its MCP
-  servers (or restart the app), so both apps load it;
+- **what they must do now**: open a new Codex conversation, in Antigravity restart duet in its MCP
+  servers (or restart the app), and start a new Claude Code session, so each loads it. Claude Code asks once
+  before using duet's tools: choose to always allow;
 - **the first thing to try**: in Antigravity, say "Ask Codex what this project does" (or in Codex,
   "Ask Antigravity to review this folder"). The first handoff lists the other side's models; they pick
   one, and it is remembered;
 - that after 5 rounds of back-and-forth the agents stop and ask them (`node bin/duet.js rounds <N>` changes it);
+- if Claude is set up: "Claude" can run in Claude Code (their Claude plan) or, from Codex, as a Claude model in
+  Antigravity (Antigravity's quota); the first time, they choose. Claude Code sessions duet starts are not listed in
+  the Claude app by themselves; the result gives `claude --desktop --resume <id>` to open one there;
 - how to watch usage: every result shows its tokens (and for Codex how much of its limits it used); at 90% of
   a Codex limit duet stops and asks; `node bin/duet.js status` shows Codex's limits and Antigravity's quota per model;
 - how to remove it: `node bin/duet.js uninstall`.
@@ -128,10 +137,9 @@ Tell them, briefly:
 
 ```bash
 cd <the duet folder>
-git pull
-npm install
-node bin/duet.js install
-node bin/duet.js verify
+node bin/duet.js update --check   # what is new
+node bin/duet.js update           # pull, install, verify
 ```
 
-Then the user opens a new Codex conversation and restarts duet in Antigravity's MCP servers.
+No restart is needed: the apps use the new version from their next duet call. Tell the user only if
+`verify` asks for a restart (it does once when coming from a version before 0.7).

@@ -8,15 +8,19 @@ finish with `node bin/duet.js verify`.
 ## If you are working on duet itself
 
 - Node.js 22.13+, ES modules, no build step. Dependencies: the MCP SDK, `smol-toml`, `zod`.
-- `npm test` runs everything against a temporary HOME with fake `codex`, `agy` and a fake Antigravity
-  app server. It never touches the real `~/.codex`, `~/.gemini` or `~/.duet`.
+- `npm test` runs everything against a temporary HOME with fake `codex`, `agy`, `claude` and a fake
+  Antigravity app server. It never touches the real `~/.codex`, `~/.gemini` or `~/.duet`.
 - Where things are:
   - `src/mcp.js`: the MCP tools each side gets; `src/tasks.js`: handing tasks over, follow-ups, the round limit.
   - `src/codex.js`, `src/codex-appserver.js`: running a task in Codex through `codex app-server`.
   - `src/agy.js`, `src/ag-app.js`: running a task in the Antigravity app (or the `agy` CLI).
+  - `src/claude.js`: running a task in Claude Code (`claude -p`). `src/agents.js`: which agents exist and which are set up.
   - `src/setup.js`, `src/codex-config.js`, `src/legacy.js`: install / uninstall, and moving over from cxag.
   - `src/check.js`: acceptance checks run in Codex's sandbox. `src/usage.js`: token usage and Codex's limits.
   - `src/sync.js`: config sync. `src/verify.js`: `duet verify`.
+  - `src/mcp-shim.js`: the server the apps keep running; it runs every call in a fresh worker with the current
+    code. Keep it small and free of duet imports. Changing it needs the apps to restart duet: bump `SHIM_VERSION`.
+  - `src/update.js`: `duet update`.
   - `scripts/privacy-audit.mjs`: the privacy check (part of `npm test`). `scripts/verify-clean-install.mjs`: `npm run clean-install`.
 - When behavior changes, update both `README.md` (English) and `README.zh-CN.md` (Chinese), add it to
   `CHANGELOG.md`, and update `docs/AGENT_START.md` if installing changes.

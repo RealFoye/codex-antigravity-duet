@@ -18,6 +18,7 @@ const env = {
   DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_AG_DAEMON_DIR: DAEMON,
+  DUET_CLAUDE_BIN: path.join(HOME, 'no-claude'),
   DUET_SKIP_SERVER_CHECK: '1', // duet servers the apps on this machine run are not this test's
 };
 for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED']) delete env[k];
@@ -57,7 +58,7 @@ test('with the app running, verify checks that its local interface still answers
   app = spawn(process.execPath, [path.join(ROOT, 'test', 'fixtures', 'fake-ag-app.mjs'), DAEMON, projects], { stdio: ['ignore', 'pipe', 'inherit'] });
   await new Promise((resolve) => app.stdout.on('data', (c) => { if (String(c).includes('READY')) resolve(); }));
   const ok = run('verify');
-  assert.match(ok.out, /OK    Antigravity app: running \(fake-app\); its local interface answers \(3 models\)/);
+  assert.match(ok.out, /OK    Antigravity app: running \(fake-app\); its local interface answers \(4 models\)/);
   assert.match(ok.out, /Result: PASS\n/);
   app.kill();
   app = null;

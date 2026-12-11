@@ -4,16 +4,18 @@
 
 # codex-antigravity-duet: Codex and Antigravity as a duet
 
-`duet` is a small local tool that lets two AI coding agents, OpenAI Codex and Google Antigravity, hand tasks to each other, discuss, leave each other notes, and share config. It is an MCP server installed on both sides. Work one agent hands to the other shows up in both apps, where you can open it and keep chatting.
+`duet` is a small local tool that lets AI coding agents — OpenAI Codex, Google Antigravity and Anthropic's Claude Code, any two of them or all three — hand tasks to each other, discuss, leave each other notes, and share config. It is an MCP server installed in each of them. Work handed from one to another shows up in the other's app, where you can open it and keep chatting.
 
-Use it to call Codex from Antigravity, or Antigravity from Codex: get a second opinion, have one agent review the other's code, or delegate a whole task. Think of it as a Codex–Antigravity bridge: one MCP plugin that connects the OpenAI Codex app or CLI with the Google Antigravity app (Gemini and the other models it offers) or its CLI, `agy`.
+Use it to call Codex from Antigravity, or Antigravity from Codex: get a second opinion, have one agent review the other's code, or delegate a whole task. Think of it as a Codex–Antigravity–Claude bridge: one MCP plugin that connects the OpenAI Codex app or CLI, the Google Antigravity app (Gemini and the other models it offers) or its CLI `agy`, and Claude Code.
 
-> Unofficial project, not affiliated with OpenAI or Google. Codex and Antigravity are their respective companies' products.
+> Unofficial project, not affiliated with OpenAI, Google or Anthropic. Codex, Antigravity and Claude are their respective companies' products.
 
 | Feature | What it does |
 | --- | --- |
 | **Antigravity → Codex** | Say "ask Codex to review …" in Antigravity. duet starts a Codex conversation in the background, and the result comes back to Antigravity on its own. |
 | **Codex → Antigravity** | Say "hand this to Antigravity …" in Codex. duet has the Antigravity app start a conversation for it, and the result comes back to Codex. |
+| **Claude too: any two, or all three** | Set duet up for the agents you use: Codex + Antigravity, Codex + Claude Code, Antigravity + Claude Code, or all three. Each app only gets tools for the others that are set up. |
+| **Claude on your plan, or on Antigravity's** | "Have Claude do it" runs either in Claude Code (your Claude plan) or as a Claude model inside Antigravity (Antigravity's quota). You choose once; without Claude Code it goes through Antigravity. |
 | **Visible in both apps** | Hand work to Antigravity from the Codex project "111", and the conversation appears in the Antigravity app's "111" project (and the other way round). Open it to watch the whole run or keep chatting. If the other app has no project for that folder yet, one is created. |
 | **Multi-round discussion** | `task_followup` continues the same conversation; the other agent remembers what was said, so the two can argue and correct each other. |
 | **Round limit** | After 5 rounds in one conversation (configurable), duet stops and the agent must report to you and ask whether to go on; only your OK buys another 5 rounds. Two AIs cannot talk in circles until your tokens are gone. |
@@ -58,12 +60,13 @@ Every AI plan is different: some have plenty of quota, others run out fast. duet
 - **Watch the numbers.** Each result shows its tokens and, for Codex, how much of the limits it used. `duet status` shows Codex's limits and Antigravity's quota per model.
 - **Brakes that are on by default.** At 90% of a Codex limit, duet stops handing work to Codex, also in the middle of a task (keeping what was done). A conversation stops after 5 rounds. A delegated agent cannot hand work on.
 - **When a limit or quota is reached**, the agent asks you. You can have duet continue by itself once it resets (the task waits in the background; the computer has to stay on), switch to another model, or do it yourself.
+- **Claude Code reports your Claude plan's limits** (5-hour and weekly), so they work like Codex's: shown per task, stop at 90%, continue after the reset. A new Claude Code session starts with about 38k tokens of context (its system prompt and tools) before doing anything.
 - **Antigravity has its own quota per model, and Claude models too.** When Gemini is used up, Claude in Antigravity may still have quota. Set a fallback once and duet switches by itself, saying so in the result: `duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium`, or tell the agent "when Gemini runs out, use Claude Sonnet".
 - **Codex's most capable models may have a separate limit** (Codex reports it as "premium"). When it is used up, a regular model may still work.
 
 ## Install by hand
 
-Requires Node 22.13+, Codex (the CLI or Codex in ChatGPT.app), and the Antigravity app. Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
+Requires Node 22.13+ and at least two of: Codex (the CLI or Codex in ChatGPT.app), the Antigravity app, Claude Code (the `claude` CLI). Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
 
 1. Get duet and its dependencies. Keep the folder where it is: both apps run duet from it.
 
@@ -81,17 +84,19 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 
 `agy` usually reuses the Antigravity app's sign-in; if a handoff says you need to sign in, run `agy` once in a terminal.
 
-3. Install duet on both sides:
+3. Install duet into the agents you use:
 
 ```bash
-node bin/duet.js install
+node bin/duet.js install                                  # the agents found on this machine
+node bin/duet.js install --agents codex,antigravity,claude # or say which: any two, or all three
 ```
 
-`install` does three things:
+Running `install` again keeps your choice; `--agents` changes it. For each agent it sets up:
 
 - Adds a marked `[mcp_servers.duet]` block at the end of `~/.codex/config.toml` (backed up to `~/.duet/backups/` first; your own content and comments are left alone), with `default_tools_approval_mode = "approve"`, so Codex does not ask before every duet call.
 - Adds a marked rule block at the end of `~/.codex/AGENTS.md`: when the user mentions Antigravity, use duet.
 - Creates the Antigravity plugin `~/.gemini/config/plugins/duet/` (MCP server + rules), which Antigravity loads on its own, without a restart.
+- Adds the duet MCP server to Claude Code with its own `claude mcp add-json -s user duet …` (stored in `~/.claude.json`). Your `CLAUDE.md` is not touched: Claude gets its instructions from the MCP server itself. Claude Code asks once before using duet's tools; choose to always allow.
 
 4. Check that it works:
 
@@ -105,19 +110,16 @@ To use the `duet` command from any folder, run `npm link`.
 
 ## Update
 
-After pulling a new version:
+One command, and no restarts:
 
 ```bash
-git pull
-npm install
-node bin/duet.js install
-node bin/duet.js verify
+node bin/duet.js update --check   # is there a new version, and what does it bring?
+node bin/duet.js update           # get it: git pull, npm ci if needed, install, verify
 ```
 
-`install` is safe to run again: it refreshes duet's rules on both sides to the new version and leaves your own config alone. Then:
+The duet server that each app keeps running only passes calls on: every call runs in a fresh process with the code on disk, so after `update` the apps use the new version from their next duet call. When duet's tools themselves change, it also tells the apps to reload their tool list. A restart is needed only when the small part that stays running changes; `verify` says so when it does. A copy with local changes is not updated automatically (`update` says what to do).
 
-- Antigravity: restart duet in its MCP servers (or restart the app) so the new code runs.
-- Codex: open a new conversation.
+Versions before 0.7 had no such part, so they need one last restart after updating: restart duet in Antigravity's MCP servers (or the app), open a new Codex conversation.
 
 **Upgrading from cxag**: this project used to be called cxag. After updating, run `node bin/duet.js install` once as usual. It will:
 
@@ -143,10 +145,10 @@ Tools:
 
 | Tool | What it does |
 | --- | --- |
-| `ask_codex` (in Antigravity) / `ask_antigravity` (in Codex) | Hand a task to the other side; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree; `check` gives a test command to run afterwards |
+| `ask_codex` / `ask_antigravity` / `ask_claude` (for the others set up) | Hand a task to another agent; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree; `check` gives a test command to run afterwards |
 | `task_wait` | Wait for the result (up to 10 minutes per call; call again if it is not done) |
 | `task_followup` | Continue the same Codex thread / Antigravity conversation, for multi-round discussion; it runs the same `check` again. Past the round limit it needs `user_approval` (your words agreeing to go on) |
-| `codex_models` / `antigravity_models` | List the other side's models and thinking levels, and the current choice |
+| `codex_models` / `antigravity_models` / `claude_models` | List that agent's models and thinking levels, and the current choice (`claude_models` shows Claude Code's and Antigravity's Claude models) |
 | `set_codex_model` / `set_antigravity_model` | Save the model and thinking level you chose (`default` = the other side's own default), and optionally a `fallback` model for when its quota is used up |
 | `task_apply` / `task_discard` | After review, bring an isolated worktree's changes into the project / drop them |
 | `task_list` / `task_cancel` | List or cancel tasks |
@@ -213,7 +215,7 @@ Antigravity reviews the diff
 ## Command line
 
 ```text
-duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "task"
+duet delegate --to codex|antigravity|claude [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "task"
 duet tasks                     Recent tasks
 duet task <id> [--wait SECS]   Show / wait for one task
 duet followup <id> [--allow-edits] "more"
@@ -223,6 +225,7 @@ duet cancel <id>
 duet rounds [N]                Show / set the rounds per conversation (default 5)
 duet checks [allow|remove "…"] Commands a check may use
 duet verify                    Self-check: PASS / FAIL, with a fix for each problem
+duet update [--check]          Get the newest duet; apps use it without a restart
 duet status                    Both sides' current state
 duet send --to codex "note"
 duet inbox --as antigravity
@@ -251,7 +254,7 @@ Options: `--from codex|antigravity|both`, `--only mcp,skills,rules`, `--exclude 
 - Name clashes never overwrite: MCP servers get a prefix (`codex-xxx` / `ag-xxx`), skills are skipped.
 - What was synced over is never synced back. Secrets are never printed.
 
-If you only need these two tools in sync, duet is enough. To manage rules and MCP across many tools (Cursor, Claude Code …), see [rulesync](https://github.com/dyoshikawa/rulesync).
+Config sync works between Codex and Antigravity; Claude Code is not part of it yet. If you only need these two tools in sync, duet is enough. To manage rules and MCP across many tools (Cursor, Claude Code …), see [rulesync](https://github.com/dyoshikawa/rulesync).
 
 ## Uninstall
 
@@ -278,6 +281,7 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
   read-only or workspace-write sandbox            app closed: agy -p, not shown in the app
 ```
 
+- Claude Code works the same way: a task for Claude runs `claude -p` in the background, in the folder of the task.
 - The two agents exchange only two things: **the task handed over** and **the other agent's final answer**; the sender does not see the steps in between. To watch them, open that conversation in the other app; full logs are also kept in `~/.duet/jobs/<task_id>/`. duet itself reads the approval requests in Antigravity conversations, to approve or decline them.
 - Multi-round discussions continue the other side's same conversation (Codex thread / Antigravity conversation); the other side keeps the context, and every round is visible in its app.
 - Projects follow folders: the conversation goes into the other app's project whose folder contains the task's `cwd` (the innermost one); if there is none, a project named after the folder is created.
@@ -285,6 +289,8 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 
 ## Good to know
 
+- **Claude Code sessions are not listed in the Claude app by themselves.** duet runs Claude Code headless (`claude -p`); such sessions do not appear in the Claude desktop app's list. Each result gives the commands to open one: `claude --desktop --resume <id>` (in the Claude app) or `claude --resume <id>` (in a terminal). The first is what Claude Code offers for this, but it is not yet checked with duet.
+- **Claude Code runs read-only tasks in plan mode, and edits in auto mode**, and nobody is asked to approve anything: whatever would need approval is denied. In plan mode Claude Code may use a different model than the one asked for; the result says which model actually ran.
 - **Keep the Antigravity app open**: only then do tasks show up in it. With the app closed, new tasks run with the `agy` CLI in the background (not shown in the app), and conversations that live in the app can only be continued once it is open again. `duet status` shows whether the app is running.
 - **Stopped in the app**: if someone presses stop in the Antigravity app, the sending agent is told the conversation was stopped there, instead of getting an unexplained failure; `task_followup` lets it carry on in the same conversation.
 - **Where read-only ends in Antigravity**: the app can stop commands, but not direct file edits in the project folder. So before a read-only task duet records the project's state, and if files changed by the end, the result says so plainly, with the diff and a `git apply -R` command that undoes exactly those changes (the project must be a git repository).

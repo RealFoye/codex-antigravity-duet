@@ -96,7 +96,7 @@ export function saveCodexBlocked(message, now = Date.now()) {
 }
 
 export const windowName = (mins) => (mins === 300 ? '5-hour' : mins === 10080 ? 'weekly' : mins ? `${Math.round(mins / 60)}-hour` : 'usage');
-const limitLabel = (id, mins) => `${id && id !== 'codex' ? `${id} ` : ''}${windowName(mins)} limit`;
+const limitLabel = (id, mins, key) => `${id && !['codex', 'claude'].includes(id) ? `${id} ` : ''}${mins ? windowName(mins) : String(key || 'usage').replace(/_/g, ' ')} limit`;
 export function when(ms) {
   const d = new Date(ms);
   const pad = (n) => String(n).padStart(2, '0');
@@ -146,19 +146,98 @@ export function codexQuotaStop(now = Date.now()) {
 /** Tracks how a task moved Codex's limits: start and latest usedPercent per limit window. */
 export function limitTracker() {
   const seen = new Map();
+  const addWindows = (id, windows) => {
+    for (const w of windows) {
+      const key = `${id}|${w.windowMins || w.key}`;
+      const prev = seen.get(key);
+      seen.set(key, { id, windowMins: w.windowMins, key: w.key, from: prev ? prev.from : w.usedPercent, to: w.usedPercent, resetsAt: w.resetsAt });
+    }
+    return windows;
+  };
   return {
-    add(rateLimits) {
-      for (const w of windowsOf(rateLimits)) {
-        const key = `${rateLimits.limitId || 'codex'}|${w.windowMins}`;
-        const prev = seen.get(key);
-        seen.set(key, { id: rateLimits.limitId || 'codex', windowMins: w.windowMins, from: prev ? prev.from : w.usedPercent, to: w.usedPercent, resetsAt: w.resetsAt });
-      }
-      return windowsOf(rateLimits);
-    },
-    used: () => [...seen.values()].map((v) => ({ name: limitLabel(v.id, v.windowMins), from: v.from, to: v.to })),
+    add: (rateLimits) => addWindows(rateLimits.limitId || 'codex', windowsOf(rateLimits)),
+    addWindows,
+    used: () => [...seen.values()].map((v) => ({ name: limitLabel(v.id, v.windowMins, v.key), from: v.from, to: v.to })),
   };
 }
 
 export const describeLimitUse = (used) => (used?.length
   ? used.map((u) => `${u.name} ${u.from}% → ${u.to}%${u.to > u.from ? ` (+${u.to - u.from})` : ''}`).join(', ')
   : null);
+
+// ---- Claude Code ---------------------------------------------------------------------------
+
+/** Claude Code's usage ({input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens}). */
+export const fromClaude = (u) => u && ({
+  input: num(u.input_tokens) + num(u.cache_creation_input_tokens) + num(u.cache_read_input_tokens),
+  cached: num(u.cache_read_input_tokens),
+  output: num(u.output_tokens),
+});
+
+/**
+ * When Claude says its usage limit is reached: the reset time, if the message gives one
+ * ("…limit reached|1765400000", "resets 3pm", "resets at 3:30 PM"). Null if it does not.
+ */
+export function parseClaudeReset(message, now = Date.now()) {
+  const text = String(message || '');
+  const epoch = /\|(\d{10})\b/.exec(text);
+  if (epoch) return Number(epoch[1]) * 1000;
+  const m = /resets?(?: at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)/i.exec(text);
+  if (!m) return null;
+  const d = new Date(now);
+  d.setHours((Number(m[1]) % 12) + (/p/i.test(m[3]) ? 12 : 0), Number(m[2] || 0), 0, 0);
+  if (d.getTime() < now - 60000) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+
+export const isLimitMessage = (message) => /usage limit|limit reached|rate limit|hit your limit|out of (extra )?usage/i.test(String(message || ''));
+
+function loadClaudeQuota() { return hub().getPref('quota.claude') || {}; }
+
+/**
+ * Keep what Claude Code reported about the plan's limits (its rate_limit_event):
+ * unifiedWindows {five_hour: {utilization 0..1, resetsAt}, seven_day: {…}}. Returns the windows.
+ */
+export function saveClaudeQuota(info, now = Date.now()) {
+  const windows = Object.entries(info?.unifiedWindows || {})
+    .filter(([, w]) => w && Number.isFinite(Number(w.utilization)))
+    .map(([key, w]) => ({ key, usedPercent: Math.round(Number(w.utilization) * 100), windowMins: key === 'five_hour' ? 300 : key === 'seven_day' ? 10080 : null, resetsAt: w.resetsAt ? num(w.resetsAt) * 1000 : null }));
+  const q = loadClaudeQuota();
+  const rejected = info?.status === 'rejected' && info.resetsAt ? { until: num(info.resetsAt) * 1000, message: `Claude's ${String(info.rateLimitType || 'usage').replace(/_/g, ' ')} limit is reached`, at: now } : null;
+  if (!windows.length && !rejected) return [];
+  hub().setPref('quota.claude', { windows: windows.length ? windows : q.windows || [], blocked: rejected || q.blocked || null, seenAt: now });
+  return windows;
+}
+
+export function saveClaudeBlocked(message, now = Date.now()) {
+  const until = parseClaudeReset(message, now);
+  if (!until) return null;
+  hub().setPref('quota.claude', { ...loadClaudeQuota(), blocked: { until, message: String(message).slice(0, 300), at: now } });
+  return until;
+}
+
+export function claudeQuota(now = Date.now()) {
+  const q = loadClaudeQuota();
+  const windows = (q.windows || []).map((w) => (w.resetsAt && w.resetsAt <= now ? { ...w, usedPercent: null } : w));
+  const blocked = q.blocked?.until > now ? q.blocked : null;
+  if (!windows.length && !blocked) return null;
+  return { windows, blocked, seenAt: q.seenAt };
+}
+
+export function describeClaudeQuota(q = claudeQuota()) {
+  if (!q) return null;
+  const parts = [];
+  if (q.blocked) parts.push(`usage limit reached until ${when(q.blocked.until)}`);
+  for (const w of q.windows) {
+    parts.push(w.usedPercent === null ? `${limitLabel('claude', w.windowMins, w.key)} has reset since` : `${limitLabel('claude', w.windowMins, w.key)} ${w.usedPercent}% used${w.resetsAt ? ` (resets ${when(w.resetsAt)})` : ''}`);
+  }
+  return parts.length ? `${parts.join(', ')}${q.seenAt ? `; as of ${when(q.seenAt)}` : ''}` : null;
+}
+
+export function claudeQuotaStop(now = Date.now()) {
+  const q = claudeQuota(now);
+  if (!q) return null;
+  if (q.blocked) return { name: 'usage', reached: true, usedPercent: 100, resetsAt: when(q.blocked.until), untilMs: q.blocked.until };
+  const w = q.windows.find((x) => x.usedPercent !== null && x.usedPercent >= quotaStopPct());
+  return w ? { name: limitLabel('claude', w.windowMins, w.key).replace(/ limit$/, ''), usedPercent: w.usedPercent, resetsAt: w.resetsAt ? when(w.resetsAt) : null, untilMs: w.resetsAt } : null;
+}

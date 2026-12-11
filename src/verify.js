@@ -6,7 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { paths, outdatedServers } from './paths.js';
+import { paths, duetServerProcesses } from './paths.js';
+import { runningShims, SHIM_VERSION } from './mcp-shim.js';
+import { describeTools } from './mcp.js';
+import { peersOf, claudeBin, claudeInstalled } from './agents.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
 import { codexInfo } from './status.js';
@@ -60,6 +63,39 @@ async function checkServer(label, def, wantTool) {
   }
 }
 
+const APP_NAME = { codex: 'Codex', antigravity: 'Antigravity', claude: 'Claude Code' };
+const RESTART = {
+  codex: 'open a new Codex conversation (older ones keep their server)',
+  antigravity: 'restart duet in Antigravity\'s MCP servers, or restart the Antigravity app',
+  claude: 'start a new Claude Code session (older ones keep their server)',
+};
+const startedAt = (ms) => new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+
+/** Checks for app servers that need a restart (once), as verify results. */
+export async function serversNeedingRestart() {
+  const out = [];
+  const shims = runningShims();
+  const withShim = new Set(shims.map((s) => s.pid));
+  const legacy = new Map();
+  for (const p of duetServerProcesses()) if (!withShim.has(p.pid) && !legacy.has(p.side)) legacy.set(p.side, p);
+  for (const [side, p] of legacy) {
+    out.push({ status: 'warn', name: `${APP_NAME[side] || side}: restart duet once`, detail: `it runs a duet server from before automatic updates (started ${startedAt(p.started)}); after one restart, updates apply by themselves`, fix: RESTART[side] });
+  }
+  const hashes = {};
+  for (const s of shims) {
+    if (s.shim < SHIM_VERSION) {
+      out.push({ status: 'warn', name: `${APP_NAME[s.side] || s.side}: restart duet`, detail: 'this update changed the part of duet that stays running in the app', fix: RESTART[s.side] });
+      continue;
+    }
+    if (!s.served) continue;
+    try { hashes[s.side] ??= (await describeTools(s.side)).hash; } catch { continue; }
+    if (s.served !== hashes[s.side]) {
+      out.push({ status: 'warn', name: `${APP_NAME[s.side] || s.side}: new tool options`, detail: 'duet\'s tools changed since this app loaded them; duet asked it to reload them. Calls already use the new version; if the app does not show the new options, restart it', fix: RESTART[s.side] });
+    }
+  }
+  return out;
+}
+
 export async function runChecks() {
   const checks = [];
   const add = (c) => { checks.push(c); return c; };
@@ -76,7 +112,7 @@ export async function runChecks() {
     add({ status: 'fail', name: 'Task database', detail: `${short(paths.hubDb)}: ${e.message}`, fix: `check that ${short(paths.duetHome)} is writable` });
   }
 
-  if (!state.bridge.codex && !state.bridge.antigravity) {
+  if (!state.bridge.codex && !state.bridge.antigravity && !state.bridge.claude) {
     add({ status: 'fail', name: 'duet', detail: 'not installed on either side yet', fix: REINSTALL });
   }
 
@@ -90,7 +126,7 @@ export async function runChecks() {
     if (!cfg.ok) add({ status: 'fail', name: 'Codex config', detail: cfg.error, fix: `fix ${short(paths.codexConfig)} by hand, then "${REINSTALL}"` });
     else add(await checkServer('Codex: duet MCP server', cfg.data.mcp_servers?.duet, 'ask_antigravity'));
     const md = fs.existsSync(paths.codexAgentsMd) ? fs.readFileSync(paths.codexAgentsMd, 'utf8') : '';
-    add(md.includes('## duet: Antigravity bridge')
+    add(/## duet: .* bridge/.test(md)
       ? { status: 'ok', name: 'Codex: rules', detail: `${short(paths.codexAgentsMd)} tells Codex when to use duet` }
       : { status: 'warn', name: 'Codex: rules', detail: `${short(paths.codexAgentsMd)} has no duet block, so Codex may not think of duet on its own`, fix: REINSTALL });
   } else if (state.bridge.antigravity) {
@@ -125,15 +161,20 @@ export async function runChecks() {
   else if (agy) add({ status: 'warn', name: 'Antigravity app', detail: `not running, so tasks for Antigravity use the agy CLI (${agy}) and do not show up in the app`, fix: 'open the Antigravity app' });
   else add({ status: 'warn', name: 'Antigravity app', detail: 'not running, and the agy CLI is not installed: tasks for Antigravity cannot run until one of them is there', fix: `open the Antigravity app (or install its CLI: ${AGY_INSTALL})` });
 
-  // Apps still running a duet server from before the last update.
-  for (const o of outdatedServers()) {
-    add({
-      status: 'warn',
-      name: `${o.side === 'codex' ? 'Codex' : 'Antigravity'}: running an older duet`,
-      detail: `its duet server started ${new Date(o.started).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}, before duet was last updated, so it still uses the old version`,
-      fix: o.side === 'codex' ? 'open a new Codex conversation (older ones keep the old server)' : 'restart duet in Antigravity\'s MCP servers, or restart the Antigravity app',
-    });
+  // Claude Code
+  if (state.bridge.claude) {
+    if (!claudeInstalled()) add({ status: 'fail', name: 'Claude Code', detail: `the claude command was not found (${claudeBin()})`, fix: 'install Claude Code, or set DUET_CLAUDE_BIN to it, or leave Claude out: node bin/duet.js install --agents codex,antigravity' });
+    else {
+      let def = null;
+      try { def = JSON.parse(fs.readFileSync(paths.claudeJson, 'utf8')).mcpServers?.duet; } catch { /* missing */ }
+      const want = peersOf('claude')[0];
+      add(await checkServer('Claude Code: duet MCP server', def, `ask_${want || 'codex'}`));
+    }
   }
+
+  // The duet servers the apps run. Since 0.7 they run every call with the current code, so an
+  // update needs no restart; older ones, or a newer shim, do.
+  for (const o of await serversNeedingRestart()) add(o);
 
   // Leftovers of cxag, duet's old name
   const oldHome = path.join(process.env.HOME || os.homedir(), '.cxag');
@@ -159,7 +200,8 @@ export function formatChecks(checks) {
   } else {
     lines.push(`Result: PASS${warns ? ` (${warns} warning${warns > 1 ? 's' : ''})` : ''}`);
     lines.push('');
-    lines.push('Next: open a new Codex conversation, and restart duet in Antigravity\'s MCP servers (or restart the app), so both load it.');
+    lines.push('Next: open a new Codex conversation (Codex loads duet when a conversation starts); Antigravity loads the plugin by itself;');
+    lines.push('a new Claude Code session picks duet up too. Later updates (node bin/duet.js update) need no restart.');
     lines.push('Then try, in Antigravity: "Ask Codex what this project does". The first time, it lists Codex\'s models for you to pick one.');
   }
   return { text: lines.join('\n'), fails, warns };

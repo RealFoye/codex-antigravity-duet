@@ -4,16 +4,18 @@
 
 # codex-antigravity-duet：让 Codex 和 Antigravity 二重奏
 
-`duet` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。派出去的活在两边的 App 里都能看到、能接着聊。
+`duet` 是一个本地小工具，让编程 agent——OpenAI Codex、Google Antigravity、Anthropic 的 Claude Code，任选两个或三个都用——互相派活、讨论、留言，并同步配置。它是装在每个 agent 里的 MCP 服务。派出去的活在对方的 App 里能看到、能接着聊。
 
-可以在 Antigravity 里调用 Codex，也可以在 Codex 里调用 Antigravity：请对方给第二意见、让一方审查另一方写的代码，或者把整个任务交出去。可以把它理解成 Codex 和 Antigravity 之间的桥（bridge）：一个 MCP 插件，把 OpenAI Codex（App 或命令行）和 Google Antigravity（App，可用 Gemini 等模型；或它的命令行 `agy`）连起来。
+可以在 Antigravity 里调用 Codex，也可以在 Codex 里调用 Antigravity：请对方给第二意见、让一方审查另一方写的代码，或者把整个任务交出去。可以把它理解成 Codex、Antigravity 和 Claude 之间的桥（bridge）：一个 MCP 插件，把 OpenAI Codex（App 或命令行）、Google Antigravity（App，可用 Gemini 等模型；或它的命令行 `agy`）和 Claude Code 连起来。
 
-> 非官方项目，与 OpenAI、Google 无关。Codex 和 Antigravity 是各自公司的产品名。
+> 非官方项目，与 OpenAI、Google、Anthropic 无关。Codex、Antigravity 和 Claude 是各自公司的产品名。
 
 | 功能 | 说明 |
 | --- | --- |
 | **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，duet 在后台开一个 Codex 对话去做，结果自动回到 Antigravity。 |
 | **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，duet 让 Antigravity App 开一个对话去做，结果自动回到 Codex。 |
+| **也支持 Claude：任选两个或三个** | 按你实际用的装：Codex + Antigravity、Codex + Claude Code、Antigravity + Claude Code，或者三个都装。每个 App 里只出现装上的对方的工具。 |
+| **Claude 用谁的额度由你选** | “让 Claude 做”可以走 Claude Code（你的 Claude 套餐额度），也可以走 Antigravity 里的 Claude 模型（Antigravity 的额度）。选一次就记住；没装 Claude Code 时自动走 Antigravity。 |
 | **两边 App 里都看得到** | 在 Codex 的 111 项目里派活给 Antigravity，Antigravity App 的 111 项目里就会出现这个对话（反过来也一样）；你可以点进去看全过程、接着聊。对方 App 里还没有这个文件夹的项目时，自动新建一个。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
@@ -58,12 +60,13 @@ agent 会先看看你的环境，问你几个问题（用哪些 App、能不能�
 - **看数字**：每个结果都写着用了多少 token；Codex 任务还写着用掉了多少额度。`duet status` 显示 Codex 的额度和 Antigravity 每个模型的额度。
 - **默认开着的刹车**：Codex 任一额度到 90%，duet 就不再给 Codex 派活，任务做到一半也会停下（已做的部分保留）；同一个会话最多来回 5 轮；被派出去的一方不能再派活。
 - **额度用完时**，agent 会先问你。你可以让 duet 等额度恢复后自动继续（任务在后台等，电脑要开着），也可以换个模型，或者自己来。
+- **Claude Code 会报告你 Claude 套餐的额度**（5 小时和每周），所以和 Codex 一样：每个任务显示用了多少、到 90% 停下、额度恢复后可以自动继续。一个新的 Claude Code 会话还没开始干活，就已经有约 3.8 万 token 的上下文（它的系统提示和工具说明）。
 - **Antigravity 每个模型单独算额度，而且里面也有 Claude 模型**。Gemini 用完了，Antigravity 里的 Claude 可能还有额度。设一次备用模型，duet 就会自动换用，并在结果里写明：`duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium`，或者直接跟 agent 说“Gemini 额度用完就用 Claude Sonnet”。
 - **Codex 最强的模型可能有单独的额度**（Codex 里叫 “premium”）。它用完了，普通模型可能还能用。
 
 ## 手动安装
 
-需要：Node 22.13+、Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
+需要：Node 22.13+，以及下面至少两个：Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App、Claude Code（`claude` 命令行）。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
 
 1. 下载 duet 并安装依赖。装好后别挪这个文件夹：两个 App 都从这里运行 duet。
 
@@ -81,17 +84,19 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 
 `agy` 一般会直接沿用 Antigravity App 的登录；如果派活时提示需要登录，在终端运行一次 `agy` 登录即可。
 
-3. 把 duet 装到两边：
+3. 把 duet 装进你用的 agent：
 
 ```bash
-node bin/duet.js install
+node bin/duet.js install                                  # 装进这台电脑上找到的 agent
+node bin/duet.js install --agents codex,antigravity,claude # 或者指定：任选两个，或三个都装
 ```
 
-`install` 会做三件事：
+再运行 `install` 会保持你之前的选择；用 `--agents` 可以改。对每个 agent 会做这些事：
 
 - 在 `~/.codex/config.toml` 末尾加一段带标记的 `[mcp_servers.duet]`（写之前备份到 `~/.duet/backups/`，原有内容和注释不动），并设置 `default_tools_approval_mode = "approve"`，Codex 调用 duet 时不再每次询问。
 - 在 `~/.codex/AGENTS.md` 末尾加一段带标记的规则：用户提到 Antigravity 时用 duet。
 - 新建 Antigravity 插件 `~/.gemini/config/plugins/duet/`（MCP 服务器 + 规则），Antigravity 自动加载，不用重启。
+- 用 Claude Code 自带的 `claude mcp add-json -s user duet …` 把 duet 加进 Claude Code（存在 `~/.claude.json` 里）。不改你的 `CLAUDE.md`：Claude 的使用说明由 duet 工具自己提供。Claude Code 第一次用 duet 的工具时会问一次，选“总是允许”即可。
 
 4. 检查装好了没有：
 
@@ -105,19 +110,16 @@ node bin/duet.js verify
 
 ## 更新
 
-拉取新版本后：
+一条命令，不用重启：
 
 ```bash
-git pull
-npm install
-node bin/duet.js install
-node bin/duet.js verify
+node bin/duet.js update --check   # 有没有新版本、新版本改了什么
+node bin/duet.js update           # 更新：git pull、必要时 npm ci、install、verify
 ```
 
-`install` 可以重复运行，它会把两边的 duet 规则刷新成新版本的写法，你自己的配置不动。然后：
+每个 App 里常驻的 duet 只负责转话：每次调用都在一个新进程里用磁盘上最新的代码处理，所以 `update` 之后，App 下一次调用 duet 就是新版本。duet 的工具本身有变化时，它还会通知 App 刷新工具列表。只有常驻的那一小部分改了才需要重启，到时 `verify` 会提醒。文件夹里有你自己的改动时不会自动更新（`update` 会说明怎么处理）。
 
-- Antigravity：在 MCP Servers 里重启 duet（或者重启 App），新代码才会生效。
-- Codex：新开一个对话。
+0.7 之前的版本没有这一层，所以更新到 0.7 后还要最后重启一次：在 Antigravity 的 MCP Servers 里重启 duet（或重启 App），Codex 新开一个对话。
 
 **从 cxag 升级**：这个项目以前叫 cxag。更新后照样运行一次 `node bin/duet.js install`，它会自动：
 
@@ -143,10 +145,10 @@ node bin/duet.js verify
 
 | 工具 | 作用 |
 | --- | --- |
-| `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令 |
+| `ask_codex` / `ask_antigravity` / `ask_claude`（装了哪几个就有哪几个） | 把任务交给另一个 agent，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令 |
 | `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
 | `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论，会再跑一遍同样的 `check`；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
-| `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
+| `codex_models` / `antigravity_models` / `claude_models` | 列出那个 agent 能用的模型和思考等级，以及当前选择（`claude_models` 同时列出 Claude Code 和 Antigravity 里的 Claude 模型） |
 | `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认），还可以设一个额度用完时换用的备用模型（`fallback`） |
 | `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
 | `task_list` / `task_cancel` | 查看、取消任务 |
@@ -213,7 +215,7 @@ Antigravity 审查 diff
 ## 命令行
 
 ```text
-duet delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] [--check 命令] "任务"
+duet delegate --to codex|antigravity|claude [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] [--check 命令] "任务"
 duet tasks                     最近的任务
 duet task <id> [--wait 秒]     查看 / 等待一个任务
 duet followup <id> [--allow-edits] "追加内容"
@@ -223,6 +225,7 @@ duet cancel <id>
 duet rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
 duet checks [allow|remove "…"] 验收命令允许用哪些命令
 duet verify                    自检：给出 PASS / FAIL，每个问题附解决办法
+duet update [--check]          更新到最新版本；App 不用重启就能用上
 duet status                    两边的当前状态
 duet send --to codex "留言"
 duet inbox --as antigravity
@@ -251,7 +254,7 @@ node bin/duet.js sync --apply
 - 重名的不覆盖：MCP 服务器加前缀（`codex-xxx` / `ag-xxx`），skill 直接跳过。
 - 同步过去的东西不会再被同步回来。密钥不会打印出来。
 
-只想在这两个工具之间同步，用 duet 就够了。要在更多工具（Cursor、Claude Code 等）之间统一管理规则和 MCP，可以看 [rulesync](https://github.com/dyoshikawa/rulesync)。
+配置同步目前只在 Codex 和 Antigravity 之间做，还不包括 Claude Code。只想在这两个工具之间同步，用 duet 就够了。要在更多工具（Cursor、Claude Code 等）之间统一管理规则和 MCP，可以看 [rulesync](https://github.com/dyoshikawa/rulesync)。
 
 ## 卸载
 
@@ -275,6 +278,7 @@ node bin/duet.js uninstall
    （只读 = read-only 沙箱，可改 = workspace-write）       （App 没开时改用 agy -p，不在 App 里显示）
 ```
 
+- Claude Code 也一样：给 Claude 的任务在后台用 `claude -p` 跑，在任务的文件夹里。
 - 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.duet/jobs/<task_id>/`。duet 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
 - 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存；在 App 里也能看到每一轮。
 - 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
@@ -282,6 +286,8 @@ node bin/duet.js uninstall
 
 ## 注意事项
 
+- **Claude Code 的会话不会自动出现在 Claude App 里**。duet 用无界面方式（`claude -p`）运行 Claude Code，这样的会话不会出现在 Claude 桌面 App 的列表里。每个结果都会给出打开它的命令：`claude --desktop --resume <编号>`（在 Claude App 里打开）或 `claude --resume <编号>`（在终端里打开）。前一个是 Claude Code 为此提供的办法，但还没有和 duet 一起实测过。
+- **Claude Code 只读任务用计划模式，改文件的任务用自动模式**，全程没人需要点批准：需要批准的操作一律拒绝。计划模式下 Claude Code 实际用的模型可能和你选的不一样，结果里会写明实际用了哪个。
 - **Antigravity App 要开着**：任务才会出现在 App 里。App 没开时，新任务改用 `agy` 命令行在后台跑（不在 App 里显示）；已经在 App 里的对话要接着聊，需要先打开 App。`duet status` 会显示 App 是否在运行。
 - **在 App 里点了停止**：派活的一方会收到「在 Antigravity App 里被停止了」，而不是一个说不清的失败；想让它接着做，用 `task_followup` 继续同一个对话。
 - **Antigravity 只读任务的边界**：App 能拦住命令，但拦不住它在项目文件夹里直接改文件。所以只读任务开始前 duet 会记下项目状态，结束后如果发现文件被改了，结果里会明确警告，并附上 diff 和一条能精确撤销的 `git apply -R` 命令（项目需要是 git 仓库）。

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { paths, ensureDir } from './paths.js';
 
-export const AGENTS = ['codex', 'antigravity'];
+export { AGENTS } from './agents.js';
 export const TERMINAL = new Set(['done', 'failed', 'cancelled']);
 
 const SCHEMA = `

@@ -7,7 +7,7 @@ import path from 'node:path';
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('agy 0.0.0-fake'); process.exit(0); }
 if (args[0] === 'models') {
-  console.log('Fetching available models...\nagy-model-a-low\tModel A (Low)\nagy-model-a-high\tModel A (High)\nagy-model-b\tModel B');
+  console.log('Fetching available models...\nagy-model-a-low\tModel A (Low)\nagy-model-a-high\tModel A (High)\nagy-model-b\tModel B\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)');
   process.exit(0);
 }
 

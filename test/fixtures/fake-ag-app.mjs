@@ -26,9 +26,10 @@ const MODELS = [
   { label: 'Model A (Low)', modelOrAlias: { model: 'M_A_LOW' } },
   { label: 'Model A (High)', modelOrAlias: { model: 'M_A_HIGH' } },
   { label: 'Model B', modelOrAlias: { model: 'M_B' } },
+  { label: 'Claude Sonnet 5.5 (Medium)', modelOrAlias: { model: 'M_CLAUDE' } },
 ];
 // Per-model quota as the app reports it: remainingFraction is left out when it is 0.
-const quota = { M_A_LOW: 1, M_A_HIGH: 1, M_B: 0.5 };
+const quota = { M_A_LOW: 1, M_A_HIGH: 1, M_B: 0.5, M_CLAUDE: 1 };
 const resetTime = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
 
 function finish(c) {

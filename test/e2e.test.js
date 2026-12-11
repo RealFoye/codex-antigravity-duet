@@ -42,7 +42,9 @@ trust_level = "trusted"
 `;
 const ORIGINAL_AGENTS = '# My Codex rules\nAlways answer in Chinese.\n';
 
-const env = { ...process.env, HOME, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: FAKE_AGY };
+// No Claude Code here (the real one may be installed on this machine): these tests are about Codex and Antigravity.
+const NO_CLAUDE = path.join(HOME, 'no-claude', 'claude');
+const env = { ...process.env, HOME, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: FAKE_AGY, DUET_CLAUDE_BIN: NO_CLAUDE };
 delete env.CODEX_HOME;
 delete env.DUET_DELEGATED;
 
@@ -81,6 +83,7 @@ before(async () => {
   process.env.HOME = HOME;
   process.env.DUET_CODEX_BIN = FAKE_CODEX;
   process.env.DUET_AGY_BIN = FAKE_AGY;
+  process.env.DUET_CLAUDE_BIN = NO_CLAUDE;
   delete process.env.CODEX_HOME;
   delete process.env.DUET_DELEGATED;
   tasks = await import('../src/tasks.js');
@@ -117,10 +120,10 @@ test('install adds the bridge to both sides and keeps the user config intact', (
   assert.doesNotMatch(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /task_report|sandbox/);
   assert.equal(JSON.parse(read('.gemini/config/plugins/duet/plugin.json')).name, 'duet');
   assert.match(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /trigger: always_on/);
-  assert.match(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /use the `ask_codex` tool/);
+  assert.match(read('.gemini/config/plugins/duet/rules/duet-bridge.md'), /use\s+`ask_codex` with the project folder as `cwd`/);
   const agents = read('.codex/AGENTS.md');
   assert.ok(agents.startsWith(ORIGINAL_AGENTS), 'user rules kept above the block');
-  assert.match(agents, /use the `ask_antigravity` tool/);
+  assert.match(agents, /use\s+`ask_antigravity` with the project folder as `cwd`/);
 
   cli('install');
   assert.equal(read('.codex/config.toml'), toml, 'install is idempotent');

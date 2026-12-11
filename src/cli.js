@@ -1,17 +1,20 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { AGENTS } from './hub.js';
 
 const HELP = `duet — connect Codex and Antigravity
 
-Bridge (Antigravity gets ask_codex, Codex gets ask_antigravity, plus task_wait, task_followup, send_message, ...)
-  duet install [--codex-only | --antigravity-only]   Add the duet MCP server to Codex and Antigravity
+Bridge (each agent gets ask_<other> for the others set up here, plus task_wait, task_followup, send_message, ...)
+  duet install [--agents codex,antigravity,claude]   Set duet up for any two of them, or all three
+                                                     (default: what is set up already, or what is found here)
+  duet update [--check]                              Get the newest duet and use it (apps need no restart)
   duet uninstall [--purge]                           Remove everything duet wrote (--purge: also tasks/messages)
   duet status                                        Check both sides
   duet verify                                        Self-check: start duet the way each app will, report PASS / FAIL
 
 Delegate from the terminal
-  duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "prompt"
+  duet delegate --to codex|antigravity|claude [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "prompt"
                                                      Read-only unless --allow-edits; --isolate works in a git worktree;
                                                      --check runs a test command afterwards (e.g. "npm test")
   duet tasks [--limit N]                             Recent tasks
@@ -22,8 +25,8 @@ Delegate from the terminal
   duet cancel <id>
 
 Models (each side remembers the model and thinking level the user chose)
-  duet models --for codex|antigravity                List models and thinking levels, and the current choice
-  duet model --for codex|antigravity <model|default> [--effort E] [--fallback MODEL|none]
+  duet models --for codex|antigravity|claude         List models and thinking levels, and the current choice
+  duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none]
                                                      Choose them; --fallback: use MODEL when the chosen one's quota is used up
 
 Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
@@ -35,14 +38,14 @@ Acceptance checks (test / build / lint commands duet runs after a task, in Codex
   duet checks remove "<command prefix>"
 
 Mailbox
-  duet send --to codex|antigravity "message"
-  duet inbox --as codex|antigravity [--all]
+  duet send --to codex|antigravity|claude "message"
+  duet inbox --as codex|antigravity|claude [--all]
 
 Config sync (dry run unless --apply)
   duet sync [--apply] [--from codex|antigravity|both] [--only mcp,skills,rules] [--exclude name,name]
 
 Internal
-  duet mcp --as codex|antigravity                    Run the MCP server on stdio
+  duet mcp --as codex|antigravity|claude             Run the MCP server on stdio
 `;
 
 function die(msg) {
@@ -77,16 +80,36 @@ export async function main(argv) {
       return;
 
     case 'mcp': {
-      const { values } = opt({ as: { type: 'string' } });
-      const { runMcpServer } = await import('./mcp.js');
-      await runMcpServer(needAgent(values.as, '--as'));
+      // The long-lived server the apps start: a thin shim that runs every call with the current code.
+      const { values } = opt({ as: { type: 'string' }, direct: { type: 'boolean' } });
+      const me = needAgent(values.as, '--as');
+      if (values.direct) { await (await import('./mcp.js')).runMcpServer(me); return; }
+      await (await import('./mcp-shim.js')).runShim(me);
       return;
     }
 
+    case '_mcp-describe':
+    case '_mcp-call': {
+      // Workers for the shim: one JSON answer on the last line of stdout.
+      const me = needAgent(rest[0], 'side');
+      const mcp = await import('./mcp.js');
+      let answer;
+      if (cmd === '_mcp-describe') answer = await mcp.describeTools(me);
+      else {
+        const input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
+        try { answer = await mcp.callTool(me, input.name, input.arguments); } catch (e) { answer = { content: [{ type: 'text', text: e.message }], isError: true }; }
+      }
+      await new Promise((r) => process.stdout.write(`${JSON.stringify(answer)}\n`, r));
+      process.exit(0);
+    }
+
     case '_run-codex':
-    case '_run-agy': {
+    case '_run-agy':
+    case '_run-claude': {
       // Background runner: any error before or after the agent runs fails the task with that message.
-      const run = cmd === '_run-codex' ? (await import('./codex.js')).runCodexTask : (await import('./agy.js')).runAgyTask;
+      const run = cmd === '_run-codex' ? (await import('./codex.js')).runCodexTask
+        : cmd === '_run-claude' ? (await import('./claude.js')).runClaudeTask
+          : (await import('./agy.js')).runAgyTask;
       const { waitForStart } = await import('./runner.js');
       try {
         if (!(await waitForStart(rest[0]))) return; // cancelled while waiting for a limit to reset
@@ -117,18 +140,27 @@ export async function main(argv) {
     }
 
     case 'install': {
-      const { values } = opt({ 'codex-only': { type: 'boolean' }, 'antigravity-only': { type: 'boolean' } });
+      const { values } = opt({ agents: { type: 'string' }, 'codex-only': { type: 'boolean' }, 'antigravity-only': { type: 'boolean' } });
       const { install } = await import('./setup.js');
       const { migrateFromCxag } = await import('./legacy.js');
       const moved = migrateFromCxag();
-      install({ codex: !values['antigravity-only'], antigravity: !values['codex-only'] });
+      const agents = values.agents ? values.agents.split(',').map((a) => a.trim().toLowerCase()).filter(Boolean)
+        : values['codex-only'] ? ['codex'] : values['antigravity-only'] ? ['antigravity'] : null;
+      install({ agents });
       const { agyInstalled, AGY_INSTALL } = await import('./agy.js');
       const { findApp } = await import('./ag-app.js');
       console.log('\nDone. Open a new Codex conversation to pick up the duet tools.');
       console.log(moved
         ? 'In Antigravity, restart its MCP servers (or the app), so it stops the old cxag server and starts duet.'
-        : 'Antigravity loads the plugin on its own; after an update, restart duet in its MCP servers (or restart the app).');
+        : 'Antigravity loads the plugin by itself. Later updates (node bin/duet.js update) need no restart.');
       if (!agyInstalled() && !findApp()) console.log(`\nTasks for Antigravity run in the Antigravity app; open it. (Or install its CLI as a fallback for when the app is closed:\n  ${AGY_INSTALL}\n  agy)`);
+      return;
+    }
+
+    case 'update': {
+      const { values } = opt({ check: { type: 'boolean' } });
+      const { update } = await import('./update.js');
+      update({ check: values.check });
       return;
     }
 
@@ -231,7 +263,7 @@ export async function main(argv) {
 
     case 'model': {
       const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' }, fallback: { type: 'string' } });
-      if (!positionals[0]) die('Usage: duet model --for codex|antigravity <model|default> [--effort E] [--fallback MODEL|none]');
+      if (!positionals[0]) die('Usage: duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none]');
       const { setChoice, describeChoice } = await import('./models.js');
       const agent = needAgent(values.for, '--for');
       setChoice(agent, { model: positionals[0], effort: values.effort, fallback: values.fallback });
