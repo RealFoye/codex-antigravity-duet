@@ -11,6 +11,30 @@ const home = () => process.env.HOME || os.homedir();
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CLI_PATH = path.join(PROJECT_ROOT, 'bin', 'duet.js');
 
+/**
+ * duet MCP servers that started before duet's code last changed: an app keeps running the
+ * old version until it restarts the server. [{side, pid, started}] (empty if `ps` is unavailable).
+ */
+export function outdatedServers(changedAt = null) {
+  if (process.env.DUET_SKIP_SERVER_CHECK === '1' && changedAt === null) return []; // tests: ignore servers running on this machine
+  let out = '';
+  try { out = execFileSync('ps', ['-axo', 'pid=,lstart=,command='], { encoding: 'utf8', timeout: 5000 }); } catch { return []; }
+  let newest = changedAt ?? 0;
+  if (changedAt === null) {
+    for (const dir of ['src', 'bin']) {
+      for (const f of fs.readdirSync(path.join(PROJECT_ROOT, dir))) newest = Math.max(newest, fs.statSync(path.join(PROJECT_ROOT, dir, f)).mtimeMs);
+    }
+  }
+  const found = [];
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/.exec(line);
+    if (!m || !m[3].includes(CLI_PATH) || !/\smcp\s+--as\s+(\S+)/.test(m[3])) continue;
+    const started = Date.parse(m[2].replace(/\s+/g, ' '));
+    if (started && started < newest - 1000) found.push({ side: /--as\s+(\S+)/.exec(m[3])[1], pid: Number(m[1]), started });
+  }
+  return found;
+}
+
 export const paths = {
   // duet's own state
   get duetHome() { return process.env.DUET_HOME || path.join(home(), '.duet'); },

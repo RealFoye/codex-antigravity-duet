@@ -18,6 +18,7 @@ const env = {
   DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_AG_DAEMON_DIR: DAEMON,
+  DUET_SKIP_SERVER_CHECK: '1', // duet servers the apps on this machine run are not this test's
 };
 for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED']) delete env[k];
 fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });

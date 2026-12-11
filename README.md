@@ -18,7 +18,7 @@ Use it to call Codex from Antigravity, or Antigravity from Codex: get a second o
 | **Multi-round discussion** | `task_followup` continues the same conversation; the other agent remembers what was said, so the two can argue and correct each other. |
 | **Round limit** | After 5 rounds in one conversation (configurable), duet stops and the agent must report to you and ask whether to go on; only your OK buys another 5 rounds. Two AIs cannot talk in circles until your tokens are gone. |
 | **Acceptance checks** | Hand off with a test command (`npm test`, `pytest` …). When the work is done, duet runs it in Codex's sandbox and puts PASSED / FAILED and the output in the result, so the reviewer starts from evidence. |
-| **Real usage and limits** | Every task shows the tokens it used, as Codex or Antigravity reports them, and a discussion shows its running total. Codex tasks also show how much of the 5-hour and weekly limits is used; near a limit duet stops handing work to Codex and asks you. |
+| **Real usage and limits** | Every task shows the tokens it used, as Codex or Antigravity reports them, and how much of Codex's limits it took. Near a Codex limit duet stops, even mid-task, and asks you; it can continue by itself after the reset. Antigravity's quota is checked per model, with an optional fallback model (e.g. Claude when Gemini runs out). |
 | **Delegate, review, redo** | One agent has the other write code in a separate git worktree and gets back the diff to review. Not good: send it back to redo in the same worktree and conversation. Good: one call brings it into the project. |
 | **Model and thinking level** | The first handoff lists the other side's models and thinking levels for you to choose; the choice is remembered, and you can switch any time. |
 | **Mailbox** | Short notes between the two agents, no task attached. |
@@ -37,7 +37,7 @@ Highlights:
 - **No ping-pong, no endless loops**:
   - A session that was handed a task cannot hand work on: in Codex, duet is switched off for it; in the Antigravity app, duet declines that conversation's calls to its tools. Even if you set duet to "always allow" in the app, duet recognizes calls coming from a conversation it started and refuses them.
   - One conversation goes at most 5 rounds (change it with `duet rounds <N>`), then stops: the agent must report to you, say why it has not converged, and ask; if you say go on, it can ask for 5 more rounds, quoting your words. Your own `duet followup` in the terminal is never limited.
-  - When Codex reports that its 5-hour or weekly limit is 90% used (`DUET_QUOTA_STOP_PCT` changes it), duet stops handing work to Codex until you agree, so the rest stays for you.
+  - When Codex reports that its 5-hour or weekly limit is 90% used (`DUET_QUOTA_STOP_PCT` changes it), duet stops handing work to Codex until you agree, also in the middle of a task, so the rest stays for you. See [Models and quotas](#models-and-quotas-read-this-first).
 - **Handles mismatched versions and models**: picks the newest Codex on the machine (including the one inside the desktop app), so models the desktop app can use work here too.
 
 ## Install: hand it to your agent
@@ -47,6 +47,19 @@ Copy this to Codex, Antigravity, Claude Code, or any agent that can use a termin
 > Install https://github.com/RealFoye/codex-antigravity-duet on this computer. Read its README.md and docs/AGENT_START.md first and follow them. Before changing any of my config, ask me the questions in AGENT_START.md and tell me exactly what will change; wait for my OK. When you are done, run `node bin/duet.js verify` and tell me the result.
 
 The agent looks at your setup, asks you a few questions (which apps you use, whether it may change their config, where to keep duet), installs it, and runs `verify`, a self-check that starts duet the way each app will, without using any tokens. The steps it follows are in [docs/AGENT_START.md](docs/AGENT_START.md).
+
+## Models and quotas: read this first
+
+Every AI plan is different: some have plenty of quota, others run out fast. duet shows what each task uses and has brakes in place, but the models you choose decide most of the cost.
+
+- **Why agents use so many tokens.** An agent calls its model once per step (read a file, run a command …), and every call sends the whole conversation so far again. A task with 25 model calls whose context grows to 150k tokens uses about 2.5 million input tokens. Most of that is cached (cheaper, and it counts less toward limits), but limits still move fast. A real case: one "review all 14 repositories" task with Codex's most capable model at the highest thinking level used 41% of a Plus plan's 5-hour limit in 5 minutes.
+- **Choose models by the job.** Most capable model and highest thinking level: only for hard problems. For routine work handed over (reviewing a folder, small fixes, writing tests), a fast model at low or medium is usually enough. Switch any time ("switch Codex to gpt-6.2-sol, thinking medium").
+- **Keep tasks small.** One goal per task, the right folder as `cwd`, no "look at everything" tasks: a big scope means many steps, and many tokens.
+- **Watch the numbers.** Each result shows its tokens and, for Codex, how much of the limits it used. `duet status` shows Codex's limits and Antigravity's quota per model.
+- **Brakes that are on by default.** At 90% of a Codex limit, duet stops handing work to Codex, also in the middle of a task (keeping what was done). A conversation stops after 5 rounds. A delegated agent cannot hand work on.
+- **When a limit or quota is reached**, the agent asks you. You can have duet continue by itself once it resets (the task waits in the background; the computer has to stay on), switch to another model, or do it yourself.
+- **Antigravity has its own quota per model, and Claude models too.** When Gemini is used up, Claude in Antigravity may still have quota. Set a fallback once and duet switches by itself, saying so in the result: `duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium`, or tell the agent "when Gemini runs out, use Claude Sonnet".
+- **Codex's most capable models may have a separate limit** (Codex reports it as "premium"). When it is used up, a regular model may still work.
 
 ## Install by hand
 
@@ -134,7 +147,7 @@ Tools:
 | `task_wait` | Wait for the result (up to 10 minutes per call; call again if it is not done) |
 | `task_followup` | Continue the same Codex thread / Antigravity conversation, for multi-round discussion; it runs the same `check` again. Past the round limit it needs `user_approval` (your words agreeing to go on) |
 | `codex_models` / `antigravity_models` | List the other side's models and thinking levels, and the current choice |
-| `set_codex_model` / `set_antigravity_model` | Save the model and thinking level you chose (`default` = the other side's own default) |
+| `set_codex_model` / `set_antigravity_model` | Save the model and thinking level you chose (`default` = the other side's own default), and optionally a `fallback` model for when its quota is used up |
 | `task_apply` / `task_discard` | After review, bring an isolated worktree's changes into the project / drop them |
 | `task_list` / `task_cancel` | List or cancel tasks |
 | `send_message` / `read_inbox` | Notes between the two agents |
@@ -156,6 +169,8 @@ From the command line:
 duet models --for codex                          List Codex's models, thinking levels and the current choice
 duet model --for codex gpt-6.2-sol --effort high Choose
 duet model --for antigravity default             Back to Antigravity's default
+duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium
+                                                 Use Claude in Antigravity when Gemini's quota is used up
 ```
 
 ## Delegate, review, redo
@@ -190,8 +205,10 @@ Antigravity reviews the diff
 ### Usage and limits
 
 - Each task's details show `Tokens: … (in …, of which cached …; out …)`, as Codex or Antigravity reports them; follow-ups also show the total for the whole conversation. Cached input is cheaper and counts less toward limits.
-- Codex tasks show `Codex limits: 5-hour limit 59% used (resets 15:02), weekly limit 48% used (…)`; `duet status` shows the last report. Antigravity does not report its limits to duet.
-- At 90% of a Codex limit, handing work to Codex stops until you agree. Handoffs you start yourself from the terminal are never stopped.
+- Codex tasks show `Codex limits used by this task: 5-hour limit 58% → 99% (+41)` and the current `Codex limits: …`. Codex reports several limits (e.g. a separate "premium" one for its most capable models); duet keeps each.
+- At 90% of a Codex limit, handing work to Codex stops until you agree, and a running task is stopped there too, keeping what it did. When Codex says the limit is reached ("try again at 3:29 PM"), duet stops until then. Handoffs you start yourself from the terminal are never stopped.
+- Antigravity reports quota per model (`duet status`, and next to each model in `duet models --for antigravity`). If the chosen model has none left, duet uses your fallback model, or asks.
+- After a stop, the agent can ask you whether to continue automatically after the reset (`resume_after_reset`): the task waits in the background and starts by itself. `duet cancel <id>` stops it waiting.
 
 ## Command line
 

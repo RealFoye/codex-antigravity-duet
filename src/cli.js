@@ -23,7 +23,8 @@ Delegate from the terminal
 
 Models (each side remembers the model and thinking level the user chose)
   duet models --for codex|antigravity                List models and thinking levels, and the current choice
-  duet model --for codex|antigravity <model|default> [--effort E]   Choose them
+  duet model --for codex|antigravity <model|default> [--effort E] [--fallback MODEL|none]
+                                                     Choose them; --fallback: use MODEL when the chosen one's quota is used up
 
 Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
   duet rounds [N]                                    Show or set it (default 5)
@@ -86,7 +87,9 @@ export async function main(argv) {
     case '_run-agy': {
       // Background runner: any error before or after the agent runs fails the task with that message.
       const run = cmd === '_run-codex' ? (await import('./codex.js')).runCodexTask : (await import('./agy.js')).runAgyTask;
+      const { waitForStart } = await import('./runner.js');
       try {
+        if (!(await waitForStart(rest[0]))) return; // cancelled while waiting for a limit to reset
         await run(rest[0]);
       } catch (e) {
         const { hub } = await import('./hub.js');
@@ -216,16 +219,22 @@ export async function main(argv) {
     case 'models': {
       const { values } = opt({ for: { type: 'string' } });
       const { formatOptions } = await import('./models.js');
-      console.log(formatOptions(needAgent(values.for, '--for')));
+      const agent = needAgent(values.for, '--for');
+      if (agent === 'antigravity') {
+        const { findApp, appModels } = await import('./ag-app.js');
+        const app = findApp();
+        if (app) { try { await appModels(app); } catch { /* listed without quota */ } }
+      }
+      console.log(formatOptions(agent));
       return;
     }
 
     case 'model': {
-      const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' } });
-      if (!positionals[0]) die('Usage: duet model --for codex|antigravity <model|default> [--effort E]');
+      const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' }, fallback: { type: 'string' } });
+      if (!positionals[0]) die('Usage: duet model --for codex|antigravity <model|default> [--effort E] [--fallback MODEL|none]');
       const { setChoice, describeChoice } = await import('./models.js');
       const agent = needAgent(values.for, '--for');
-      setChoice(agent, { model: positionals[0], effort: values.effort });
+      setChoice(agent, { model: positionals[0], effort: values.effort, fallback: values.fallback });
       console.log(`Saved. ${agent} will now use: ${describeChoice(agent)}.`);
       return;
     }

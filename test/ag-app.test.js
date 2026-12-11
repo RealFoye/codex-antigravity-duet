@@ -158,6 +158,38 @@ test('a conversation someone stopped in the app is reported as stopped, not as a
   assert.match(f.error, /fake app failure/);
 });
 
+async function setQuota(model, remaining) {
+  const f = fs.readdirSync(DAEMON).find((x) => x.endsWith('.json'));
+  const d = JSON.parse(fs.readFileSync(path.join(DAEMON, f), 'utf8'));
+  await fetch(`http://127.0.0.1:${d.httpPort}/x/FakeSetQuota`, { method: 'POST', headers: { 'x-codeium-csrf-token': d.csrfToken }, body: JSON.stringify({ model, remaining }) });
+}
+
+test('when the chosen Antigravity model has no quota left, the agent is told the options, or the user\'s fallback is used', async () => {
+  const models = await import('../src/models.js');
+  await setQuota('M_A_HIGH', 0); // the default model's quota is used up
+  try {
+    await assert.rejects(tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Look' }),
+      /Stopped by duet: Antigravity's quota for Model A \(High\) is used up; it resets at[\s\S]*Model A \(Low\) \(model "model-a-low", 100% left\)[\s\S]*e\.g\. "model-a-low"[\s\S]*fallback[\s\S]*resume_after_reset/);
+    // The user chose a fallback for this case: it is used, and the result says so.
+    models.setChoice('antigravity', { model: 'default', fallback: 'Model A low' });
+    const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Look' })).id, 20);
+    assert.equal(d.status, 'done', d.error);
+    assert.match(d.result, /model=M_A_LOW/);
+    assert.match(tasks.describe(d), /Model switch: Antigravity's quota for Model A \(High\) is used up \(resets \d\d:\d\d\), so this task uses the fallback model the user chose: Model A \(Low\)/);
+    assert.match(models.describeChoice('antigravity'), /fallback when its quota is used up: (agy-)?model-a-low/);
+  } finally {
+    await setQuota('M_A_HIGH', 1);
+    models.setChoice('antigravity', { model: 'default', fallback: 'none' });
+  }
+});
+
+test('a model whose quota runs out mid-task is named in the error, with what the user can do', async () => {
+  const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Work EXHAUST' })).id, 20);
+  assert.equal(d.status, 'failed');
+  assert.match(d.error, /Antigravity's quota for Model A \(High\) ran out; it resets at \d\d:\d\d[\s\S]*resume_after_reset/);
+  await setQuota('M_A_HIGH', 1);
+});
+
 test('cancel stops the conversation in the app', async () => {
   const t = await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'SLOW CMD:ls;' });
   let cur = t;

@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex-cli 0.0.0-fake'); process.exit(0); }
+if (args[0] === 'debug' && args[1] === 'models' && process.env.FAKE_CODEX_NO_MODELS === '1') { process.stderr.write('error: could not load models\n'); process.exit(1); }
 if (args[0] === 'debug' && args[1] === 'models') {
   const lv = (...e) => e.map((effort) => ({ effort, description: effort }));
   console.log(JSON.stringify({ models: [
@@ -66,7 +67,7 @@ async function appServer() {
       // A resumed thread's token totals include its earlier turns.
       case 'thread/resume': threads[p.threadId] = { ...p, resumed: true, tokens: { inputTokens: 5000, cachedInputTokens: 3000, outputTokens: 100 } }; return ok({ thread: { id: p.threadId } });
       case 'thread/name/set': threads[p.threadId].name = p.name; return ok({});
-      case 'turn/interrupt': return ok({});
+      case 'turn/interrupt': if (threads[p.threadId]) threads[p.threadId].interrupted = true; return ok({});
       case 'turn/start': {
         const t = threads[p.threadId];
         const text = p.input.map((i) => i.text).join('\n');
@@ -76,7 +77,26 @@ async function appServer() {
         note('turn/started', { turn: { id: turnId } });
         // Like the real one: account limits, and thread token totals after each model call.
         const quota = Number(text.match(/QUOTA(\d+)/)?.[1] ?? 20);
-        send({ jsonrpc: '2.0', method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: quota, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 }, planType: 'plus' } } });
+        const limits = (used) => send({ jsonrpc: '2.0', method: 'account/rateLimits/updated', params: { rateLimits: { limitId: 'codex', primary: { usedPercent: used, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 }, planType: 'plus' } } });
+        limits(quota);
+        // CLIMB: the 5-hour limit rises during the turn; stop if the client interrupts.
+        if (text.includes('CLIMB')) {
+          note('item/completed', { turnId, item: { type: 'agentMessage', id: 'c0', text: 'Reviewed the first part.', phase: 'commentary' } });
+          for (const used of [86, 89, 92, 95]) {
+            await new Promise((r) => setTimeout(r, 150));
+            if (t.interrupted) { note('turn/completed', { turn: { id: turnId, status: 'interrupted' } }); return; }
+            limits(used);
+          }
+        }
+        // LIMITHIT: Codex refuses because the usage limit is reached.
+        if (text.includes('LIMITHIT')) {
+          const msg = 'You\u2019ve hit your usage limit. Upgrade to Pro or try again at 3:29 PM.';
+          note('error', { turnId, willRetry: false, error: { message: msg, codexErrorInfo: 'usageLimitExceeded' } });
+          note('turn/completed', { turn: { id: turnId, status: 'failed', error: { message: msg, codexErrorInfo: 'usageLimitExceeded' } } });
+          return;
+        }
+        // An empty report for another limit, like the real one sends: it must not erase what is known.
+        send({ jsonrpc: '2.0', method: 'account/rateLimits/updated', params: { rateLimits: { limitId: 'premium', primary: null, secondary: null, planType: 'plus' } } });
         t.tokens ||= { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
         for (const call of [{ inputTokens: 1000, cachedInputTokens: 600, outputTokens: 30 }, { inputTokens: 200, cachedInputTokens: 200, outputTokens: 4 }]) {
           for (const k of Object.keys(call)) t.tokens[k] += call[k];

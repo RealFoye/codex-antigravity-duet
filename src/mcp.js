@@ -6,10 +6,11 @@ import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, applyTask, discardTask, maxRounds, MAX_WAIT_SECONDS } from './tasks.js';
 import { quotaStopPct } from './usage.js';
+import { findApp, appModels } from './ag-app.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice } from './models.js';
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
@@ -22,7 +23,7 @@ function instructions(me) {
 - Write the prompt as a brief (${pretty[peer]} cannot see your conversation): the user's request in their own words; the goal; what not to touch; how it will be checked (acceptance criteria); and facts you have confirmed (no guesses). One main goal per task.
 - check: when there is a command that shows whether the work is right (npm test, pytest, cargo test, go test …), pass it as check. duet runs it after ${pretty[peer]} finishes, in Codex's sandbox, and adds PASSED/FAILED and the output to the result, so you review with evidence, not just ${pretty[peer]}'s word.
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
-- Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
+- Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels${peer === 'antigravity' ? ' (and how much quota each has left)' : ''}. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
 - Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.${peer === 'codex' ? `
 - Codex limits: results show the tokens each task used and how much of Codex's limits is used. When a limit is ${quotaStopPct()}% used, duet stops handing work to Codex; tell the user and go on only with their words as user_approval.` : `
@@ -33,6 +34,13 @@ If your prompt starts with "[duet task <id>]", the task was handed to you: just 
 }
 
 const text = (s) => ({ content: [{ type: 'text', text: s }] });
+
+/** Ask the Antigravity app for fresh per-model quota before listing its models (best effort). */
+async function refreshAgQuota(peer) {
+  if (peer !== 'antigravity') return;
+  const app = findApp();
+  if (app) { try { await appModels(app); } catch { /* the list shows without quota */ } }
+}
 const fail = (s) => ({ content: [{ type: 'text', text: s }], isError: true });
 
 /** Turn thrown errors into tool errors instead of protocol errors. */
@@ -61,8 +69,10 @@ function afterWait(task, waited) {
 
 const checkArg = (peer) => z.string().optional()
   .describe(`A command that shows whether the work is right, e.g. "npm test" or "pytest -q". duet runs it after ${pretty[peer]} finishes, in Codex's sandbox (no network, writes only in the folder), and adds PASSED/FAILED and its output to the result. Test, build and lint commands only.`);
+const resumeArg = z.boolean().optional()
+  .describe('Only after duet stopped because a usage limit or quota was reached, and the user agreed (pass their words as user_approval): wait in the background until it resets, then start automatically.');
 const approvalArg = z.string().optional()
-  .describe('Only after duet stopped (round limit, or Codex near its usage limit), you told the user, and the user said to go on: the user\'s own words. Never fill this in without asking the user.');
+  .describe('Only after duet stopped (round limit, a usage limit or quota), you told the user, and the user said to go on: the user\'s own words. Never fill this in without asking the user.');
 
 const allowEdits = (peer) => z.boolean().optional()
   .describe(`Let ${pretty[peer]} change files in cwd. Default false (read-only). Only set true when the user asked for changes.`);
@@ -78,11 +88,12 @@ export function buildServer(me) {
     description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session. The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`,
     inputSchema: {
       prompt: z.string().describe(`A brief for ${pretty[peer]}, which cannot see your conversation: the user's request in their own words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).`),
-      cwd: z.string().optional().describe(`Absolute path of the project folder to work in. Strongly recommended: the session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
+      cwd: z.string().optional().describe(`Absolute path of the user's project folder to work in (not your own scratch folder, unless the files are only there). The session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
       allow_edits: allowEdits(peer),
       isolate: z.boolean().optional().describe(`Work in a separate git worktree of cwd (implies allow_edits): the project is not touched until you review the diff and call task_apply. Use for "${pretty[peer]} writes, you review" loops. cwd must be inside a git repository with at least one commit.`),
       check: checkArg(peer),
       user_approval: approvalArg,
+      resume_after_reset: resumeArg,
       title: z.string().optional().describe('Short title for the task list.'),
       model: z.string().optional().describe(`Only for a one-off override; normally omit it and the user's chosen ${pretty[peer]} model is used (see ${modelsTool(peer)}).`),
       effort: z.string().optional().describe(`One-off thinking level override; normally omit it.`),
@@ -91,6 +102,7 @@ export function buildServer(me) {
   }, safe(async (a, extra) => {
     if (!getChoice(peer)) {
       if (!a.model && !a.effort) {
+        await refreshAgQuota(peer);
         return text([
           `NOT STARTED. This is the first task for ${pretty[peer]}, so the user picks its model and thinking level first.`,
           `Show the user the options below (in their language), ask which model and thinking level to use (or "default"),`,
@@ -101,7 +113,7 @@ export function buildServer(me) {
       }
       setChoice(peer, { model: a.model, effort: a.effort }); // the first explicit choice becomes the default
     }
-    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval });
+    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));
@@ -127,13 +139,14 @@ export function buildServer(me) {
       prompt: z.string(),
       check: z.string().optional().describe('Acceptance check command for this round; by default the earlier task\'s check runs again. "" drops it.'),
       user_approval: approvalArg,
+      resume_after_reset: resumeArg,
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
       model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
       effort: z.string().optional().describe('One-off thinking level override.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
   }, safe(async (a, extra) => {
-    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval });
+    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));
@@ -143,7 +156,7 @@ export function buildServer(me) {
     description: `Show the models and thinking levels ${pretty[peer]} can use, and which one the user chose. Use it when the user asks what is available or wants to switch.`,
     inputSchema: {},
     annotations: readOnly,
-  }, safe(async () => text(formatOptions(peer))));
+  }, safe(async () => { await refreshAgQuota(peer); return text(formatOptions(peer)); }));
 
   server.registerTool(setModelTool(peer), {
     title: `Choose ${pretty[peer]}'s model`,
@@ -151,9 +164,12 @@ export function buildServer(me) {
     inputSchema: {
       model: z.string().describe(`Model id from ${modelsTool(peer)}, or "default".`),
       effort: z.string().optional().describe('Thinking level, e.g. low, medium, high, xhigh, max; omit or "default" for the model\'s default.'),
+      fallback: z.string().optional().describe(peer === 'antigravity'
+        ? 'A model to switch to automatically when the chosen model\'s Antigravity quota is used up (e.g. a Claude model when Gemini runs out). Only when the user asked for it. "none" removes it.'
+        : 'A model to note as the fallback; "none" removes it. Only when the user asked for it.'),
     },
   }, safe(async (a) => {
-    setChoice(peer, { model: a.model, effort: a.effort });
+    setChoice(peer, { model: a.model, effort: a.effort, fallback: a.fallback });
     return text(`Saved. ${pretty[peer]} will now use: ${describeChoice(peer)}.`);
   }));
 

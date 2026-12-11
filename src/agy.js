@@ -12,9 +12,9 @@ import { promisify } from 'node:util';
 import { which, paths } from './paths.js';
 import { hub } from './hub.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
-import { fromAntigravity } from './usage.js';
+import { fromAntigravity, when } from './usage.js';
 import { checkTask } from './check.js';
-import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp } from './ag-app.js';
+import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaOf } from './ag-app.js';
 import { isReadOnlyCommand } from './readonly-cmd.js';
 
 const execFileP = promisify(execFile);
@@ -185,11 +185,17 @@ async function runAgyAppTask(task, app) {
     const check = await checkTask(task, workspace);
     h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes + check.text, meta: { steps: out.steps, usage: out.usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
+    // A model whose quota ran out mid-task: say so, with what the user can do.
+    let quotaNote = null;
+    try {
+      const q = quotaOf(await appModels(app), model || catalog?.default);
+      if (q && q.remaining <= 0) quotaNote = `Antigravity's quota for ${q.label} ran out${q.resetsAt ? `; it resets at ${when(q.resetsAt)}` : ''}. Tell the user and ask: another model that still has quota (task_followup with model), a fallback model for next time (set_antigravity_model with fallback), or continue after the reset (task_followup with resume_after_reset: true and their words as user_approval).`;
+    } catch { /* can't tell */ }
     h.updateTask(taskId, {
       status: 'failed',
       result: (blocked + changes).trim() || null,
-      meta: { steps: out.steps, usage: out.usage },
-      error: out.error || (/USER_CANCEL/.test(out.ended || '')
+      meta: { steps: out.steps, usage: out.usage, ...(quotaNote ? { quota_exhausted: true } : {}) },
+      error: [quotaNote, out.error].filter(Boolean).join('\n\n') || (/USER_CANCEL/.test(out.ended || '')
         ? 'The conversation was stopped in the Antigravity app (someone pressed stop there) before it answered. Its work so far is in the app; send a task_followup to let it carry on.'
         : 'The Antigravity app finished without an answer. Open the conversation in the app to see what happened.'),
     });

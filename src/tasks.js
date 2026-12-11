@@ -3,11 +3,11 @@ import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
-import { findApp, conversationCallingDuet } from './ag-app.js';
-import { getChoice, validate } from './models.js';
+import { findApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, modelsWithQuota, slugOfLabel } from './ag-app.js';
+import { getChoice, validate, resolveModel, agyModels } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 import { parseCheck } from './check.js';
-import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct } from './usage.js';
+import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct, describeLimitUse, when } from './usage.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
@@ -68,10 +68,47 @@ function titleFrom(prompt) {
 
 function quotaReached(stop) {
   return [
-    `Stopped by duet: Codex reports its ${stop.name} limit is ${stop.usedPercent}% used${stop.resetsAt ? ` (it resets ${stop.resetsAt})` : ''}, and duet stops handing work to Codex at ${quotaStopPct()}% so the rest stays for the user.`,
-    'Tell the user, and ask whether to hand this to Codex anyway or wait until the limit resets (or do it yourself).',
-    'Only if the user says to go ahead, call the tool again with user_approval set to the user\'s own words.',
+    stop.reached
+      ? `Stopped by duet: Codex's usage limit is reached; Codex says to try again at ${stop.resetsAt}.`
+      : `Stopped by duet: Codex reports its ${stop.name} limit is ${stop.usedPercent}% used${stop.resetsAt ? ` (it resets ${stop.resetsAt})` : ''}, and duet stops handing work to Codex at ${quotaStopPct()}% so the rest stays for the user.`,
+    'Tell the user and ask what they want: hand it to Codex anyway (call again with their words as user_approval);',
+    'or start it automatically after the reset (call again with resume_after_reset: true and their words as user_approval); or do it yourself.',
   ].join('\n');
+}
+
+function agQuotaReached(stop) {
+  const others = stop.others.slice(0, 6);
+  return [
+    `Stopped by duet: Antigravity's quota for ${stop.used.label} is used up${stop.used.resetsAt ? `; it resets at ${when(stop.used.resetsAt)}` : ''}.`,
+    `Models in Antigravity that still have quota: ${others.length ? others.map((o) => `${o.label} (model "${o.slug}", ${o.pct}% left)`).join(', ') : 'none'}.`,
+    'Tell the user and ask which they want:',
+    others.length ? `- use one of those for this task (call again with model, e.g. "${others[0].slug}");` : '',
+    '- make one of them the fallback for whenever this happens (set_antigravity_model with fallback);',
+    '- or wait: call again with resume_after_reset: true and their words as user_approval, and it starts by itself after the reset.',
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * Antigravity reports quota per model. If the model a task would use has none left, return what
+ * to do: the user's fallback model if it has quota, and the models that still have some.
+ */
+async function antigravityQuota(model, effort, fallback) {
+  const app = findApp();
+  if (!app) return null;
+  let catalog;
+  try { catalog = await appModels(app); } catch { return null; }
+  const names = Object.fromEntries((agyModels() || []).map((m) => [m.slug, m.name]));
+  const id = resolveAppModel(catalog, { slug: model, effort }, names).model || catalog.default;
+  const used = quotaOf(catalog, id);
+  if (!used || used.remaining > 0) return null;
+  let fb = null;
+  if (fallback) {
+    const fid = resolveAppModel(catalog, { slug: fallback }, names).model;
+    const fq = quotaOf(catalog, fid);
+    if (fid && (!fq || fq.remaining > 0)) fb = { slug: fallback, label: fq?.label || fallback };
+  }
+  const others = modelsWithQuota(catalog).map((m) => ({ label: m.label, slug: slugOfLabel(m.label), pct: Math.round(m.quota.remaining * 100) }));
+  return { used, fallback: fb, others };
 }
 
 /**
@@ -90,15 +127,34 @@ export async function delegate(opts) {
   if (to === 'antigravity' && agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
   // An explicit model/effort wins; otherwise use what the user chose for this side.
   const choice = getChoice(to);
-  const model = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : choice?.model);
+  const model = opts.model && opts.model !== 'default' ? resolveModel(to, opts.model) : (opts.model === 'default' ? null : choice?.model);
   const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
   validate(to, { model, effort });
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   const check = opts.check?.trim() || null;
   if (check) parseCheck(check); // refuse a check that would not run, now rather than after the work
+  const approved = opts.user_approval?.trim() || null;
+  if (opts.resume_after_reset && !approved) throw new Error('resume_after_reset needs the user\'s OK: ask the user first, then pass their words as user_approval.');
+  let startAt = null;
+  let useModel = model;
+  let useEffort = effort;
+  let fallbackNote = null;
   // Codex reports how much of the account's limits is used; stop before they run out.
   const quotaStop = to === 'codex' && opts.from !== 'user' ? codexQuotaStop() : null;
-  if (quotaStop && !opts.user_approval?.trim()) throw new Error(quotaReached(quotaStop));
+  if (quotaStop) {
+    if (opts.resume_after_reset) startAt = Math.max(Date.now(), quotaStop.untilMs || 0) + 60000;
+    else if (!approved) throw new Error(quotaReached(quotaStop));
+  }
+  // Antigravity reports quota per model: switch to the user's fallback model, or stop and ask.
+  const agStop = to === 'antigravity' && opts.from !== 'user' && agBackend !== 'cli' ? await antigravityQuota(model, effort, opts.model ? null : choice?.fallback) : null;
+  if (agStop) {
+    if (agStop.fallback) {
+      useModel = agStop.fallback.slug;
+      useEffort = null;
+      fallbackNote = `Antigravity's quota for ${agStop.used.label} is used up${agStop.used.resetsAt ? ` (resets ${when(agStop.used.resetsAt)})` : ''}, so this task uses the fallback model the user chose: ${agStop.fallback.label}.`;
+    } else if (opts.resume_after_reset) startAt = Math.max(Date.now(), agStop.used.resetsAt || 0) + 60000;
+    else if (!approved) throw new Error(agQuotaReached(agStop));
+  }
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
     throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open duet tasks. Wait for one to finish (task_list) or cancel one.`);
   }
@@ -119,9 +175,10 @@ export async function delegate(opts) {
     options: {
       allow_edits: Boolean(opts.allow_edits || isolated), // isolated work is safe to edit
       ...(isolated ? { isolate: true } : {}),
-      ...(model ? { model } : {}),
-      ...(effort ? { effort } : {}),
+      ...(useModel ? { model: useModel } : {}),
+      ...(useEffort ? { effort: useEffort } : {}),
       ...(check ? { check } : {}),
+      ...(startAt ? { start_at: startAt } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
       ...(opts.backend ? { backend: opts.backend } : {}),
     },
@@ -135,7 +192,9 @@ export async function delegate(opts) {
     round: opts.round || 1,
     ...(opts.extra_rounds ? { extra_rounds: opts.extra_rounds } : {}),
     ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
-    ...(quotaStop ? { quota_override: { ...quotaStop, user_said: opts.user_approval.trim().slice(0, 500) } } : {}),
+    ...((quotaStop || agStop) && approved ? { quota_override: { ...(quotaStop || { name: agStop.used.label }), waited: Boolean(startAt), user_said: approved.slice(0, 500) } } : {}),
+    ...(fallbackNote ? { model_fallback: fallbackNote } : {}),
+    ...(startAt ? { waiting_until: startAt } : {}),
   } });
   if (isolated) {
     try {
@@ -154,7 +213,7 @@ export async function delegate(opts) {
  * After maxRounds() rounds an agent is stopped until the user agrees to go on; it then
  * passes the user's words as user_approval. Follow-ups the user starts (from 'user') are not limited.
  */
-export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, user_approval }) {
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, user_approval, resume_after_reset }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -185,6 +244,7 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     // The same check as before, unless a new one is given ("" drops it).
     check: check === undefined ? prev.options.check : check,
     user_approval,
+    resume_after_reset,
     session_id: open.external_id,
     // The conversation lives where it started: the app, the agy CLI, or a Codex exec/app-server thread.
     // (Antigravity tasks from before the app backend all ran with the agy CLI.)
@@ -300,7 +360,11 @@ export function describe(task, { full = true } = {}) {
     const c = task.meta.check;
     lines.push(`Check: \`${task.options.check}\`${!c ? (TERMINAL.has(task.status) ? ' (not run)' : '') : !c.ran ? ` (${c.note})` : c.ok ? ' PASSED' : ' FAILED'}`);
   }
+  if (task.meta.model_fallback) lines.push(`Model switch: ${task.meta.model_fallback}`);
+  if (!TERMINAL.has(task.status) && task.meta.waiting_until > Date.now()) lines.push(`Waiting: starts by itself at ${when(task.meta.waiting_until)}, after the limit resets (the user agreed)`);
   if (task.meta.usage) lines.push(`Tokens: ${formatUsage(task.meta.usage)}`);
+  const limitUse = describeLimitUse(task.meta.limit_used);
+  if (limitUse) lines.push(`Codex limits used by this task: ${limitUse}`);
   const chain = conversationUsage(task);
   if (chain.rounds > 1 && chain.usage) lines.push(`Tokens in this conversation so far (${chain.rounds} rounds): ${formatUsage(chain.usage)}`);
   if (task.to_agent === 'codex' && TERMINAL.has(task.status)) {

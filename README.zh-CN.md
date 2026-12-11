@@ -18,7 +18,7 @@
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
 | **验收命令** | 派活时带一条测试命令（`npm test`、`pytest` 等）。对方做完后，duet 在 Codex 的沙盒里跑一遍，把通过 / 失败和输出写进结果，审查的一方拿着证据开始审。 |
-| **真实用量和额度** | 每个任务显示用了多少 token（数字来自 Codex / Antigravity 自己的报告），多轮讨论显示累计。Codex 任务还显示 5 小时和每周额度用了多少；快到上限时 duet 停止给 Codex 派活，先问你。 |
+| **真实用量和额度** | 每个任务显示用了多少 token（数字来自 Codex / Antigravity 自己的报告），以及用掉了多少 Codex 额度。快到 Codex 上限时 duet 会停下（任务做到一半也会停）问你，也可以等额度恢复后自动继续。Antigravity 按模型检查额度，可以设备用模型（比如 Gemini 用完就用 Claude）。 |
 | **派活 + 审查 + 打回重做** | 一方让另一方在独立的 git 工作副本里写代码，拿回改动对比（diff）审查；不满意就打回，在同一个副本、同一个会话里重做；满意了再一键合进项目。 |
 | **选模型和思考等级** | 第一次派活时列出对方能用的模型和思考等级让你选，之后记住；想换随时说。 |
 | **信箱** | 两个 agent 之间留言，不带任务。 |
@@ -37,7 +37,7 @@
 - **防止互相踢皮球、无限循环**：
   - 被派出去的会话不能再派活：Codex 那边直接关掉了 duet；Antigravity App 里的对话想调用 duet 的工具，会被 duet 自动拒绝。即使你在 App 里把 duet 设成了「总是允许」，duet 也能认出调用来自它派出的对话并拒绝。
   - 同一个会话来回最多 5 轮（`duet rounds <N>` 可改），到了就停，agent 必须先向你汇报、说清为什么一直没收敛，再问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `duet followup` 不受限制。
-  - Codex 报告它的 5 小时或每周额度用到 90%（`DUET_QUOTA_STOP_PCT` 可调）时，duet 停止给 Codex 派活，等你同意，剩下的额度留给你自己用。
+  - Codex 报告它的 5 小时或每周额度用到 90%（`DUET_QUOTA_STOP_PCT` 可调）时，duet 停止给 Codex 派活，任务做到一半也会停下，等你同意，剩下的额度留给你自己用。详见[模型和额度](#模型和额度先看这里)。
 - **处理版本和模型不一致**：自动选用机器上版本最新的 Codex（包括桌面 App 自带的那份），所以桌面端能用的高级模型这里也能用。
 
 ## 安装：交给你的 agent
@@ -47,6 +47,19 @@
 > 请在这台电脑上安装 https://github.com/RealFoye/codex-antigravity-duet 。先阅读它的 README.zh-CN.md 和 docs/AGENT_START.md，按里面的步骤做。改我的任何配置之前，先按 AGENT_START.md 问我几个问题，告诉我具体会改什么，等我同意再动手。装完运行 `node bin/duet.js verify`，把结果告诉我。
 
 agent 会先看看你的环境，问你几个问题（用哪些 App、能不能改它们的配置、duet 放在哪），然后安装，最后运行 `verify` 自检：按两个 App 实际的方式把 duet 启动一遍，不用任何 token。它照着做的步骤写在 [docs/AGENT_START.md](docs/AGENT_START.md)。
+
+## 模型和额度：先看这里
+
+每个人的 AI 套餐不一样：有人额度很宽裕，有人很快就用完。duet 会把每个任务用了多少摆出来，也设了几道刹车，但真正决定花多少的，是你选的模型。
+
+- **为什么 agent 这么费 token**：agent 每做一步（读一个文件、跑一条命令……）就要调用一次模型，而且每次都要把到目前为止的整段对话重新发一遍。一个任务调用 25 次模型、上下文涨到 15 万 token，输入就是大约 250 万 token。其中大部分命中缓存（更便宜，占额度也更少），但额度照样涨得很快。真实例子：一个“审查全部 14 个仓库”的任务，用 Codex 最强的模型加最高思考等级，5 分钟用掉了 Plus 套餐 5 小时额度的 41%。
+- **按活选模型**：最强的模型加最高思考等级，只留给难题。日常派出去的活（审查一个文件夹、小修改、写测试），用快一点的模型加低或中等思考等级通常就够了。随时可以换（“Codex 换成 gpt-6.2-sol，思考等级 medium”）。
+- **任务别太大**：一个任务一个目标，`cwd` 给对的文件夹，别出“把所有东西都看一遍”这种题：范围越大，步数越多，token 越多。
+- **看数字**：每个结果都写着用了多少 token；Codex 任务还写着用掉了多少额度。`duet status` 显示 Codex 的额度和 Antigravity 每个模型的额度。
+- **默认开着的刹车**：Codex 任一额度到 90%，duet 就不再给 Codex 派活，任务做到一半也会停下（已做的部分保留）；同一个会话最多来回 5 轮；被派出去的一方不能再派活。
+- **额度用完时**，agent 会先问你。你可以让 duet 等额度恢复后自动继续（任务在后台等，电脑要开着），也可以换个模型，或者自己来。
+- **Antigravity 每个模型单独算额度，而且里面也有 Claude 模型**。Gemini 用完了，Antigravity 里的 Claude 可能还有额度。设一次备用模型，duet 就会自动换用，并在结果里写明：`duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium`，或者直接跟 agent 说“Gemini 额度用完就用 Claude Sonnet”。
+- **Codex 最强的模型可能有单独的额度**（Codex 里叫 “premium”）。它用完了，普通模型可能还能用。
 
 ## 手动安装
 
@@ -134,7 +147,7 @@ node bin/duet.js verify
 | `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
 | `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论，会再跑一遍同样的 `check`；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
 | `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
-| `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认） |
+| `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认），还可以设一个额度用完时换用的备用模型（`fallback`） |
 | `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
 | `task_list` / `task_cancel` | 查看、取消任务 |
 | `send_message` / `read_inbox` | 两个 agent 之间留言 |
@@ -156,6 +169,8 @@ node bin/duet.js verify
 duet models --for codex                          列出 Codex 的模型、思考等级和当前选择
 duet model --for codex gpt-6.2-sol --effort high 选择
 duet model --for antigravity default             恢复 Antigravity 的默认
+duet model --for antigravity gemini-4-neon-high --fallback claude-sonnet-5-5-medium
+                                                 Gemini 额度用完时改用 Antigravity 里的 Claude
 ```
 
 ## 派活 + 审查 + 打回重做
@@ -190,8 +205,10 @@ Antigravity 审查 diff
 ### 用量和额度
 
 - 每个任务的详情里有 `Tokens: …（in …, of which cached …; out …）`，数字来自 Codex / Antigravity 自己的报告；打回重做时还会显示整个会话的累计。缓存命中的输入更便宜，占额度也更少。
-- Codex 任务会显示 `Codex limits: 5-hour limit 59% used (resets 15:02), weekly limit 48% used (…)`；`duet status` 显示最近一次的报告。Antigravity 不向 duet 报告额度。
-- Codex 任一额度用到 90%，就停止给 Codex 派活，等你同意。你自己在终端里派的活不受限制。
+- Codex 任务会显示 `Codex limits used by this task: 5-hour limit 58% → 99% (+41)`（这个任务用掉了多少额度）和当前的 `Codex limits: …`。Codex 会报告好几种额度（比如最强模型单独的 “premium” 额度），duet 分别记录。
+- Codex 任一额度到 90%，就停止给 Codex 派活，正在跑的任务也会在这里停下，已做的部分保留。Codex 说额度用完了（“try again at 3:29 PM”）时，duet 会一直停到那个时间。你自己在终端里派的活不受限制。
+- Antigravity 按模型报告额度（`duet status`，以及 `duet models --for antigravity` 里每个模型后面）。选的模型额度用完了，duet 换用你设的备用模型，没设就先问你。
+- 停下以后，agent 可以问你要不要等额度恢复后自动继续（`resume_after_reset`）：任务在后台等，到时间自己开始。`duet cancel <编号>` 可以取消等待。
 
 ## 命令行
 

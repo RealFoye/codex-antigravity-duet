@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { paths } from './paths.js';
+import { paths, outdatedServers } from './paths.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
 import { codexInfo } from './status.js';
@@ -124,6 +124,16 @@ export async function runChecks() {
   }
   else if (agy) add({ status: 'warn', name: 'Antigravity app', detail: `not running, so tasks for Antigravity use the agy CLI (${agy}) and do not show up in the app`, fix: 'open the Antigravity app' });
   else add({ status: 'warn', name: 'Antigravity app', detail: 'not running, and the agy CLI is not installed: tasks for Antigravity cannot run until one of them is there', fix: `open the Antigravity app (or install its CLI: ${AGY_INSTALL})` });
+
+  // Apps still running a duet server from before the last update.
+  for (const o of outdatedServers()) {
+    add({
+      status: 'warn',
+      name: `${o.side === 'codex' ? 'Codex' : 'Antigravity'}: running an older duet`,
+      detail: `its duet server started ${new Date(o.started).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}, before duet was last updated, so it still uses the old version`,
+      fix: o.side === 'codex' ? 'open a new Codex conversation (older ones keep the old server)' : 'restart duet in Antigravity\'s MCP servers, or restart the Antigravity app',
+    });
+  }
 
   // Leftovers of cxag, duet's old name
   const oldHome = path.join(process.env.HOME || os.homedir(), '.cxag');

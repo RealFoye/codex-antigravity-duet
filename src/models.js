@@ -13,25 +13,47 @@ const TTL_MS = 6 * 3600 * 1000;
 export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 
+let lastListError = null;
+
+/**
+ * A model list, refreshed every few hours. Reading it can fail now and then (a CLI being
+ * updated, a slow first start), so try twice, and if both fail use the last list that was
+ * read rather than none.
+ */
 function cached(name, key, fetch) {
   const file = path.join(paths.duetHome, name);
-  try {
-    const c = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (c.key === key && Date.now() - c.at < TTL_MS && Array.isArray(c.models) && typeof c.models[0] === 'object') return c.models;
-  } catch { /* no cache yet */ }
-  const models = fetch();
+  let c = null;
+  try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* no cache yet */ }
+  const usable = c && Array.isArray(c.models) && c.models.length && typeof c.models[0] === 'object';
+  if (usable && c.key === key && Date.now() - c.at < TTL_MS) return c.models;
+  const models = fetch() || fetch();
   if (models?.length) {
     ensureDir(paths.duetHome);
     fs.writeFileSync(file, JSON.stringify({ key, at: Date.now(), models }));
+    lastListError = null;
+    return models;
   }
-  return models;
+  return usable ? c.models : null;
+}
+
+/** Model names are matched loosely: "6.2astra", "GPT-6.2-Astra" and "gpt-6.2-astra" are the same. */
+const looseKey = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^gpt/, '');
+
+/** The slug for a model the user named in any spelling; unchanged if it matches nothing (or several). */
+export function resolveModel(agent, name) {
+  if (!name || name === 'default') return name;
+  const models = modelsFor(agent);
+  if (!models?.length || models.some((m) => m.slug === name)) return name;
+  const k = looseKey(name);
+  const hits = models.filter((m) => looseKey(m.slug) === k || looseKey(m.name) === k);
+  return hits.length === 1 ? hits[0].slug : name;
 }
 
 /** Codex models this CLI version may use: [{slug, name, description, efforts, defaultEffort}]. Null if unknown. */
 export function codexModels(bin = codexBin()) {
   return cached('codex-models.json', bin, () => {
     try {
-      const out = execFileSync(bin, ['debug', 'models'], { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 32 * 1024 * 1024 });
+      const out = execFileSync(bin, ['debug', 'models'], { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
       const d = JSON.parse(out);
       return (Array.isArray(d) ? d : d.models || [])
         .filter((m) => m.visibility === 'list' && m.slug)
@@ -42,7 +64,10 @@ export function codexModels(bin = codexBin()) {
           efforts: (m.supported_reasoning_levels || []).map((l) => (typeof l === 'string' ? l : l.effort)).filter(Boolean),
           defaultEffort: m.default_reasoning_level || null,
         }));
-    } catch { return null; }
+    } catch (e) {
+      lastListError = `${bin} debug models: ${(e.stderr || e.message || '').toString().trim().split('\n').pop().slice(0, 200)}`;
+      return null;
+    }
   });
 }
 
@@ -81,12 +106,19 @@ export function getChoice(agent) {
   return hub().getPref(`model.${agent}`);
 }
 
-export function setChoice(agent, { model, effort }) {
+/**
+ * Save the user's choice. `fallback` (optional) is a model to switch to when the chosen one's
+ * quota is used up (Antigravity reports quota per model); "" or "none" removes it, omitted keeps it.
+ */
+export function setChoice(agent, { model, effort, fallback }) {
   const norm = (v) => (v && v !== 'default' ? v : null);
-  const choice = { model: norm(model), effort: norm(effort) };
+  const choice = { model: norm(resolveModel(agent, model)), effort: norm(effort) };
   validate(agent, choice);
-  hub().setPref(`model.${agent}`, { ...choice, chosen_at: new Date().toISOString() });
-  return choice;
+  const prev = getChoice(agent);
+  let fb = fallback === undefined ? prev?.fallback || null : (fallback && fallback !== 'none' ? resolveModel(agent, fallback) : null);
+  if (fb) validate(agent, { model: fb });
+  hub().setPref(`model.${agent}`, { ...choice, ...(fb ? { fallback: fb } : {}), chosen_at: new Date().toISOString() });
+  return { ...choice, fallback: fb };
 }
 
 /** Throw a helpful error if this model/effort is not available on that side. */
@@ -113,7 +145,7 @@ export function describeChoice(agent, choice = getChoice(agent)) {
     const cfg = readCodexConfig().data || {};
     return `default (${cfg.model || 'Codex default'}${choice.effort || cfg.model_reasoning_effort ? `, thinking ${choice.effort || cfg.model_reasoning_effort}` : ''})`;
   }
-  return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''}`;
+  return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''}${choice.fallback ? `; fallback when its quota is used up: ${choice.fallback}` : ''}`;
 }
 
 /** The list an agent shows the user when they need to pick. */
@@ -121,17 +153,29 @@ export function formatOptions(agent) {
   const models = modelsFor(agent);
   const lines = [`${pretty[agent]} models (current choice: ${describeChoice(agent)}):`];
   if (!models?.length) {
-    lines.push(`  (could not read the model list; the user can still name a model, or choose "default")`);
+    lines.push(`  (could not read the model list${lastListError ? ` (${lastListError})` : ''}. Ask again in a minute; the user can also name a model, e.g. "gpt-6.2-sol", or choose "default")`);
   } else if (agent === 'codex') {
     for (const m of models) {
       lines.push(`  - ${m.slug} (${m.name})${m.description ? `: ${m.description}` : ''}`);
       if (m.efforts.length) lines.push(`      thinking levels: ${m.efforts.join(', ')}${m.defaultEffort ? ` (default ${m.defaultEffort})` : ''}`);
     }
   } else {
-    for (const m of models) lines.push(`  - ${m.slug} (${m.name})`);
+    // Quota per model, as the Antigravity app last reported it (refreshed when a task or this list asks the app).
+    let quota = {};
+    try {
+      const c = JSON.parse(fs.readFileSync(path.join(paths.duetHome, 'ag-app-models.json'), 'utf8'));
+      if (Date.now() - c.at < 15 * 60 * 1000) quota = Object.fromEntries(c.models.filter((m) => m.quota).map((m) => [m.label, m.quota]));
+    } catch { /* not known */ }
+    const hm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    const left = (q) => (!q ? '' : q.remaining > 0 ? ` — ${Math.round(q.remaining * 100)}% quota left` : ` — quota used up${q.resetsAt ? `, resets ${hm(q.resetsAt)}` : ''}`);
+    for (const m of models) lines.push(`  - ${m.slug} (${m.name})${left(quota[m.name])}`);
     lines.push(`  Thinking level: most models come in variants (…-low / -medium / -high / -xhigh); pick the variant.`);
     lines.push(`  An explicit level can also be set: ${AGY_EFFORTS.join(', ')}.`);
   }
   lines.push('  Or "default" to use the tool\'s own default.');
+  lines.push('');
+  lines.push('Tell the user when they choose: the most capable models and the highest thinking levels use the quota much faster');
+  lines.push('(one big task at the top level can take a large part of a 5-hour limit). For routine work handed over, a fast');
+  lines.push('model at low or medium is usually enough; keep the top ones for hard problems. Each task\'s result shows what it used.');
   return lines.join('\n');
 }

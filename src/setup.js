@@ -71,6 +71,8 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   separate git worktree and the result includes the diff. Review it yourself; if it is not good, send concrete
   changes with \`task_followup\` (same worktree, Codex redoes it); repeat until it is good, then \`task_apply\`
   brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted and why.
+- When duet stops for a usage limit, tell the user and ask: wait and continue by itself after the reset
+  (\`resume_after_reset: true\` with their words as \`user_approval\`), another model, or do it yourself.
 - Round limit: one conversation with Codex (a task and its follow-ups) may have a few rounds (5 by default).
   Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not converged,
   and ask whether to keep going.
@@ -106,6 +108,9 @@ The user does not need to say "duet".
   Antigravity works in a separate git worktree and the result includes the diff. Review it yourself; if it is not
   good, send concrete changes with \`task_followup\` (same worktree, Antigravity redoes it); repeat until it is good,
   then \`task_apply\` brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted.
+- Antigravity's quota is per model. When the chosen model has none left, duet uses the user's fallback model
+  (\`set_antigravity_model\` with \`fallback\`, e.g. a Claude model when Gemini runs out) or stops and lists the
+  models that still have quota: tell the user and ask (another model, a fallback, or \`resume_after_reset\`).
 - Round limit: one conversation with Antigravity (a task and its follow-ups) may have a few rounds (5 by
   default). Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not
   converged, and ask whether to keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
@@ -247,7 +252,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'duet',
     displayName: 'Codex bridge (duet)',
-    version: '0.5.0',
+    version: '0.6.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 

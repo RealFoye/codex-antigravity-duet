@@ -27,11 +27,17 @@ const MODELS = [
   { label: 'Model A (High)', modelOrAlias: { model: 'M_A_HIGH' } },
   { label: 'Model B', modelOrAlias: { model: 'M_B' } },
 ];
+// Per-model quota as the app reports it: remainingFraction is left out when it is 0.
+const quota = { M_A_LOW: 1, M_A_HIGH: 1, M_B: 0.5 };
+const resetTime = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
 
 function finish(c) {
   const cmds = c.pending.cmds;
   const text = c.pending.text;
-  if (text.includes('STOPPED')) {
+  if (text.includes('EXHAUST')) {
+    quota[c.pending.model || 'M_A_HIGH'] = 0; // the model's quota runs out mid-task
+    c.steps.push({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_ERROR', error: { shortError: 'RESOURCE_EXHAUSTED: quota exceeded' } });
+  } else if (text.includes('STOPPED')) {
     c.ended = 'EXECUTOR_TERMINATION_REASON_USER_CANCELED';
   } else if (text.includes('PLEASE FAIL')) {
     c.steps.push({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_ERROR', error: { shortError: 'fake app failure' } });
@@ -87,7 +93,12 @@ const handlers = {
     fs.writeFileSync(path.join(projectsDir, `${project.id}.json`), JSON.stringify(project, null, 2));
     return {};
   },
-  GetCascadeModelConfigData: () => ({ clientModelConfigs: MODELS, defaultOverrideModelConfig: { modelOrAlias: { model: 'M_A_HIGH' } } }),
+  GetCascadeModelConfigData: () => ({
+    clientModelConfigs: MODELS.map((m) => ({ ...m, quotaInfo: { ...(quota[m.modelOrAlias.model] ? { remainingFraction: quota[m.modelOrAlias.model] } : {}), resetTime } })),
+    defaultOverrideModelConfig: { modelOrAlias: { model: 'M_A_HIGH' } },
+  }),
+  // For the tests: set a model's remaining quota (0..1).
+  FakeSetQuota: ({ model, remaining }) => { quota[model] = remaining; return {}; },
   StartCascade: (b) => {
     const id = `app-conv-${++n}`;
     convs[id] = {

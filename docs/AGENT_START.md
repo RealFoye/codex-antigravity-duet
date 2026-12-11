@@ -37,6 +37,13 @@ Then ask the user, in one message, in their language:
    it is. Suggest `~/codex-antigravity-duet`; never a temporary folder.
 4. **Optional, default no:** sync their MCP servers, skills and rules between Codex and Antigravity?
    (A preview comes first; nothing is written without a second OK.)
+5. **How tight is their quota?** Which plans they have (e.g. ChatGPT Plus or Pro, Google AI Pro or Ultra),
+   and whether they often run out. Tell them, in short, what the README's "Models and quotas" section says:
+   agents re-send the whole conversation on every step, so the most capable model at the highest thinking
+   level can use a large part of a limit in one task; routine handed-over work usually needs a fast model at
+   low or medium. They pick models at the first handoff. If they use Antigravity and its Gemini quota tends
+   to run out, offer to set a Claude model in Antigravity as the fallback after installing
+   (`node bin/duet.js model --for antigravity <model> --fallback <claude model>`).
 
 If `~/.cxag` exists, also tell them: duet used to be called cxag, and `install` moves that setup over
 (tasks, chosen models, round limit), replacing cxag's config blocks. `~/.cxag` itself is kept.
@@ -103,6 +110,8 @@ Tell them, briefly:
   "Ask Antigravity to review this folder"). The first handoff lists the other side's models; they pick
   one, and it is remembered;
 - that after 5 rounds of back-and-forth the agents stop and ask them (`node bin/duet.js rounds <N>` changes it);
+- how to watch usage: every result shows its tokens (and for Codex how much of its limits it used); at 90% of
+  a Codex limit duet stops and asks; `node bin/duet.js status` shows Codex's limits and Antigravity's quota per model;
 - how to remove it: `node bin/duet.js uninstall`.
 
 ---

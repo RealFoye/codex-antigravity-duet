@@ -1,6 +1,6 @@
 {
   "name": "codex-antigravity-duet",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Codex and Antigravity working as a duet: hand tasks back and forth, review each other's work, see every conversation in both apps, and sync config. Unofficial; not affiliated with OpenAI or Google.",
   "type": "module",
   "bin": {

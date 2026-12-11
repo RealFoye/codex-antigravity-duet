@@ -124,8 +124,13 @@ export const slugOfLabel = (label) => label.toLowerCase().replace(/[^a-z0-9]+/g,
 /** The app's models [{label, model}] plus its default; also cached for the model picker. */
 export async function appModels(app) {
   const r = await rpc(app, 'GetCascadeModelConfigData', {});
+  // quotaInfo: {remainingFraction 0..1, resetTime}. The app leaves remainingFraction out when it is 0.
   const models = (r.clientModelConfigs || []).filter((c) => c.label && c.modelOrAlias?.model && !c.disabled)
-    .map((c) => ({ label: c.label, model: c.modelOrAlias.model }));
+    .map((c) => ({
+      label: c.label,
+      model: c.modelOrAlias.model,
+      quota: c.quotaInfo ? { remaining: Number(c.quotaInfo.remainingFraction ?? 0), resetsAt: c.quotaInfo.resetTime ? Date.parse(c.quotaInfo.resetTime) : null } : null,
+    }));
   const def = r.defaultOverrideModelConfig?.modelOrAlias?.model || null;
   try {
     ensureDir(paths.duetHome);
@@ -133,6 +138,33 @@ export async function appModels(app) {
   } catch { /* cache only */ }
   return { models, default: def };
 }
+
+/** The quota of one app model: {label, remaining (0..1), resetsAt (ms)}, or null if the app does not say. */
+export function quotaOf(catalog, modelId) {
+  const m = catalog?.models.find((x) => x.model === modelId);
+  return m?.quota ? { label: m.label, ...m.quota } : null;
+}
+
+const baseLabel = (label) => label.replace(/\s*\([^)]*\)\s*$/, '');
+const pctLeft = (q) => `${Math.round(q.remaining * 100)}% left`;
+
+/** Short summary of the app's quotas, per model family (the lowest of its variants). */
+export function describeAgQuota(catalog, chosenId) {
+  if (!catalog?.models.some((m) => m.quota)) return null;
+  const fam = new Map();
+  for (const m of catalog.models.filter((x) => x.quota)) {
+    const b = baseLabel(m.label);
+    const cur = fam.get(b);
+    if (!cur || m.quota.remaining < cur.remaining) fam.set(b, { ...m.quota });
+  }
+  const at = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const chosen = quotaOf(catalog, chosenId);
+  const parts = [...fam].map(([b, q]) => `${b} ${q.remaining > 0 ? pctLeft(q) : 'used up'}${q.resetsAt ? ` (resets ${at(q.resetsAt)})` : ''}`);
+  return `${chosen ? `chosen model ${chosen.label}: ${chosen.remaining > 0 ? pctLeft(chosen) : 'used up'}; ` : ''}${parts.join(', ')}`;
+}
+
+/** Models that still have quota, most left first. */
+export const modelsWithQuota = (catalog) => (catalog?.models || []).filter((m) => m.quota && m.quota.remaining > 0).sort((a, b) => b.quota.remaining - a.quota.remaining);
 
 /**
  * The app's model id for a model the user picked by its agy slug (e.g. gemini-4-neon-high),

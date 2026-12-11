@@ -3,12 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { paths, codexBin } from './paths.js';
+import { paths, codexBin, outdatedServers } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
 import { describeChoice } from './models.js';
-import { findApp } from './ag-app.js';
+import { findApp, appModels, describeAgQuota } from './ag-app.js';
 import { maxRounds } from './tasks.js';
 import { describeCodexQuota, quotaStopPct } from './usage.js';
 
@@ -39,6 +39,8 @@ export async function antigravityInfo() {
 export async function statusReport({ me } = {}) {
   const [cx, ag] = await Promise.all([codexInfo(), antigravityInfo()]);
   const h = hub();
+  let agQuota = null;
+  if (ag.app) { try { agQuota = describeAgQuota(await appModels(ag.app)); } catch { /* not known */ } }
   const mark = (ok) => (ok ? 'OK ' : '-- ');
   const lines = [
     'Codex',
@@ -51,12 +53,14 @@ export async function statusReport({ me } = {}) {
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,
     `  ${mark(ag.pluginInstalled)}duet plugin in ${paths.agPluginDir}`,
     `     Model for tasks: ${describeChoice('antigravity')}`,
+    ...(agQuota ? [`     Quota in the app: ${agQuota}`] : []),
     'Hub',
     `  Tasks open for Codex: ${h.countOpen('codex')}, for Antigravity: ${h.countOpen('antigravity')}`,
     `  Round limit: ${maxRounds()} rounds per conversation, then the agents stop and ask you (duet rounds <N> to change)`,
     `  Unread messages for Codex: ${h.unreadCount('codex')}, for Antigravity: ${h.unreadCount('antigravity')}`,
     `  Database: ${paths.hubDb}`,
   ];
+  for (const o of outdatedServers()) lines.push(`  -- ${o.side === 'codex' ? 'Codex' : 'Antigravity'} is still running duet from before the last update; ${o.side === 'codex' ? 'open a new Codex conversation' : 'restart duet in its MCP servers (or the app)'}`);
   if (me) lines.unshift(`You are: ${me}`);
   return lines.join('\n');
 }

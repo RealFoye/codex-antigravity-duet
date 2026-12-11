@@ -89,6 +89,21 @@ export function delegatedEnv() {
   return { ...process.env, DUET_DELEGATED: '1' };
 }
 
+/**
+ * A task the user agreed to start after a usage limit resets waits here, in its own background
+ * process, until then. Returns false if it was cancelled while waiting.
+ */
+export async function waitForStart(taskId) {
+  const at = hub().getTask(taskId)?.options?.start_at;
+  if (!at || at <= Date.now()) return true;
+  hub().updateTask(taskId, { meta: { waiting_until: at, runner_pid: process.pid } });
+  while (Date.now() < at) {
+    await new Promise((r) => setTimeout(r, Math.min(30000, Math.max(1000, at - Date.now()))));
+    if (hub().getTask(taskId)?.status !== 'running') return false;
+  }
+  return true;
+}
+
 /** Launch `duet <subcommand> <task id>` detached. Returns immediately. */
 export function startRunner(task, subcommand) {
   const dir = jobDir(task.id);

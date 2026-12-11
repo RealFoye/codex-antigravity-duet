@@ -10,7 +10,7 @@ import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { AppServer, ensureCodexProject } from './codex-appserver.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
-import { fromCodex, codexTurnUsage, saveCodexQuota } from './usage.js';
+import { fromCodex, codexTurnUsage, saveCodexQuota, saveCodexBlocked, limitTracker, quotaStopPct, when } from './usage.js';
 import { checkTask } from './check.js';
 
 const NAMES = { antigravity: 'Antigravity', user: 'the user' };
@@ -104,13 +104,30 @@ async function runCodexAppServer(task) {
   let turnId = null;
   let firstUsage = null;
   let lastUsage = null;
+  // Codex's limits as they move during the task. An agent's task is stopped when one reaches
+  // the stop threshold, so the rest stays for the user (unless the user already agreed to go past it).
+  const limits = limitTracker();
+  const guard = task.from_agent !== 'user' && !task.meta.quota_override;
+  let stoppedFor = null;
+  let limitHitUntil = null;
+  const interrupt = () => { if (threadId && turnId) server.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {}); };
   let finish;
   const finished = new Promise((r) => { finish = r; });
   server.onNotification((m) => {
     const p = m.params || {};
     if (m.method === '__exit') { finish({ status: 'failed', error: { message: p.reason } }); return; }
     if (threadId && p.threadId && p.threadId !== threadId) return;
-    if (m.method === 'account/rateLimits/updated') { try { saveCodexQuota(p.rateLimits); } catch { /* not essential */ } return; }
+    if (m.method === 'account/rateLimits/updated') {
+      try { saveCodexQuota(p.rateLimits); } catch { /* not essential */ }
+      for (const w of limits.add(p.rateLimits)) {
+        if (guard && !stoppedFor && w.usedPercent >= quotaStopPct()) {
+          const id = p.rateLimits.limitId && p.rateLimits.limitId !== 'codex' ? `${p.rateLimits.limitId} ` : '';
+          stoppedFor = { name: `${id}${w.windowMins === 300 ? '5-hour' : w.windowMins === 10080 ? 'weekly' : 'usage'}`, usedPercent: w.usedPercent, resetsAt: w.resetsAt };
+          interrupt();
+        }
+      }
+      return;
+    }
     if (m.method === 'thread/tokenUsage/updated' && p.tokenUsage && (!turnId || !p.turnId || p.turnId === turnId)) {
       firstUsage ||= p.tokenUsage;
       lastUsage = p.tokenUsage;
@@ -126,6 +143,7 @@ async function runCodexAppServer(task) {
       if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } });
     } else if (m.method === 'error' && !p.willRetry) {
       failure = p.error?.message || failure;
+      if (p.error?.codexErrorInfo === 'usageLimitExceeded') { try { limitHitUntil = saveCodexBlocked(p.error.message) || -1; } catch { /* not essential */ } }
     } else if (m.method === 'turn/completed' && (!turnId || p.turn?.id === turnId)) {
       finish(p.turn || { status: 'completed' });
     }
@@ -161,6 +179,7 @@ async function runCodexAppServer(task) {
     });
     turnId = r.turn?.id || null;
     if (turnId) h.updateTask(taskId, { meta: { turn_id: turnId } });
+    if (stoppedFor) interrupt(); // a limit was reached before the turn id was known
     turn = await finished;
   } catch (e) {
     turn = { status: 'failed', error: { message: e.message } };
@@ -175,16 +194,32 @@ async function runCodexAppServer(task) {
   const result = (finalAnswer || lastAgentMessage).trim();
   const changes = finishChanges(task, tracker);
   const usage = codexTurnUsage(firstUsage, lastUsage);
-  if (turn.status === 'completed' && !(failure && !result)) {
+  const limitUse = limits.used();
+  const meta = { steps, usage, ...(limitUse.length ? { limit_used: limitUse } : {}) };
+  if (stoppedFor) {
+    h.updateTask(taskId, {
+      status: 'failed',
+      result: ((result || '') + changes).trim() || null,
+      error: [
+        `Stopped by duet: while this task ran, Codex's ${stoppedFor.name} limit reached ${stoppedFor.usedPercent}%${stoppedFor.resetsAt ? ` (it resets ${when(stoppedFor.resetsAt)})` : ''}. duet stops Codex at ${quotaStopPct()}% so the rest stays for the user.`,
+        'What Codex did so far is in the result above and in the Codex app. Tell the user, and ask whether to finish it now (task_followup with their words as user_approval) or automatically after the limit resets (task_followup with resume_after_reset: true and their words as user_approval).',
+      ].join('\n'),
+      meta: { ...meta, stopped_for_limit: stoppedFor },
+    });
+  } else if (turn.status === 'completed' && !(failure && !result)) {
     const check = await checkTask(task, cwd);
-    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { steps, usage, ...(check.meta ? { check: check.meta } : {}) } });
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { ...meta, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
     h.updateTask(taskId, {
       status: 'failed',
       result: (result || '') + changes || null,
-      error: [err, server.stderr.trim() && `stderr:\n${tail(server.stderr)}`].filter(Boolean).join('\n\n'),
-      meta: { steps, usage },
+      error: [
+        err,
+        limitHitUntil && `duet will not hand work to Codex until ${limitHitUntil > 0 ? when(limitHitUntil) : 'the limit resets'}. Tell the user; to continue automatically then, call task_followup with resume_after_reset: true and the user's words as user_approval.`,
+        server.stderr.trim() && `stderr:\n${tail(server.stderr)}`,
+      ].filter(Boolean).join('\n\n'),
+      meta: { ...meta, ...(limitHitUntil > 0 ? { limit_reached_until: limitHitUntil } : {}) },
     });
   }
 }

@@ -117,3 +117,81 @@ test('without a Codex sandbox the check is not run, and the result says why', as
     assert.match(t.result, /\[duet check\] `node --test ok\.test\.mjs`: not run: this Codex .* cannot run commands in its sandbox/);
   } finally { delete process.env.FAKE_CODEX_NO_SANDBOX; }
 });
+
+test('an agent\'s Codex task is stopped mid-way when a limit reaches the threshold, keeping what was done', async () => {
+  const hub = (await import('../src/hub.js')).hub();
+  const t = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Big review CLIMB' })).id, 20);
+  assert.equal(t.status, 'failed');
+  assert.match(t.error, /Stopped by duet: while this task ran, Codex's 5-hour limit reached 92%[\s\S]*resume_after_reset/);
+  assert.match(t.result, /Reviewed the first part\./, 'the partial work is kept');
+  assert.match(tasks.describe(t), /Codex limits used by this task: 5-hour limit 20% → 92% \(\+72\), weekly limit 10% → 10%/);
+  // The empty "premium" report Codex also sends did not erase the known limits.
+  assert.match(tasks.describe(t), /Codex limits: 5-hour limit 92% used/);
+  await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'more' }), /5-hour limit is 92% used/);
+  // The user's own tasks are not stopped.
+  const u = await tasks.waitFor((await tasks.delegate({ from: 'user', to: 'codex', cwd: WORK, prompt: 'Mine CLIMB' })).id, 20);
+  assert.equal(u.status, 'done', u.error);
+  hub.setPref('quota.codex', null);
+});
+
+test('when Codex says the limit is reached, duet waits for the reset, and can start the task by itself then', async () => {
+  const hub = (await import('../src/hub.js')).hub();
+  const t = await tasks.waitFor((await tasks.delegate({ from: 'user', to: 'codex', cwd: WORK, prompt: 'LIMITHIT' })).id, 20);
+  assert.equal(t.status, 'failed');
+  assert.match(t.error, /usage limit[\s\S]*duet will not hand work to Codex until (\d{4}-\d\d-\d\d )?15:29/);
+  await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'x' }), /Codex's usage limit is reached; Codex says to try again at (\d{4}-\d\d-\d\d )?15:29[\s\S]*resume_after_reset/);
+  await assert.rejects(tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'x', resume_after_reset: true }), /needs the user's OK/);
+  const w = await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Carry on', resume_after_reset: true, user_approval: '额度恢复后自动继续' });
+  assert.ok(w.options.start_at > Date.now(), 'it starts after the reset');
+  await new Promise((r) => setTimeout(r, 1000));
+  const waiting = hub.getTask(w.id);
+  assert.equal(waiting.status, 'running');
+  assert.match(tasks.describe(waiting), /Waiting: starts by itself at (\d{4}-\d\d-\d\d )?15:30, after the limit resets/);
+  assert.equal(tasks.cancel(w.id).status, 'cancelled', 'a waiting task can be cancelled');
+  hub.setPref('quota.codex', null);
+});
+
+test('model names are matched loosely, and a model list that cannot be read falls back to the last one read', async () => {
+  const models = await import('../src/models.js');
+  assert.equal(models.resolveModel('codex', 'GPT Other'), 'gpt-other');
+  assert.equal(models.resolveModel('codex', 'CLI-Model'), 'cli-model');
+  assert.equal(models.resolveModel('codex', 'nope'), 'nope');
+  const saved = models.setChoice('codex', { model: 'gpt OTHER', effort: 'high' });
+  assert.equal(saved.model, 'gpt-other');
+  process.env.FAKE_CODEX_NO_MODELS = '1';
+  try {
+    const cache = path.join(HOME, '.duet', 'codex-models.json');
+    const c = JSON.parse(fs.readFileSync(cache, 'utf8'));
+    fs.writeFileSync(cache, JSON.stringify({ ...c, key: 'another-codex', at: 0 })); // stale, from another binary
+    assert.deepEqual(models.codexModels().map((m) => m.slug), ['cli-model', 'gpt-other'], 'the last list read is used');
+    fs.rmSync(cache);
+    assert.match(models.formatOptions('codex'), /could not read the model list \(.*could not load models\)\. Ask again in a minute/);
+  } finally { delete process.env.FAKE_CODEX_NO_MODELS; }
+  models.setChoice('codex', { model: 'default' });
+});
+
+test('tasks from Antigravity\'s scratch folders are gathered in one Codex project', async () => {
+  const a = path.join(HOME, '.gemini', 'antigravity', 'brain', 'conv-1', 'scratch', 'repos');
+  const b = path.join(HOME, '.gemini', 'antigravity', 'brain', 'conv-2', 'scratch');
+  fs.mkdirSync(a, { recursive: true });
+  fs.mkdirSync(b, { recursive: true });
+  const t1 = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: a, prompt: 'Look' })).id, 20);
+  const t2 = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: b, prompt: 'Look' })).id, 20);
+  assert.equal(t1.meta.codex_project.name, 'Antigravity scratch');
+  assert.equal(t2.meta.codex_project.id, t1.meta.codex_project.id);
+  assert.match(tasks.describe(t1), /Shown in: the Codex app, project "Antigravity scratch"/);
+});
+
+test('apps still running a duet server from before the last update are found', async () => {
+  const { outdatedServers, CLI_PATH } = await import('../src/paths.js');
+  const { spawn } = await import('node:child_process');
+  const p = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', CLI_PATH, 'mcp', '--as', 'antigravity'], { stdio: 'ignore' });
+  try {
+    await new Promise((r) => setTimeout(r, 1500));
+    // Pretend duet's code changed just now: the server started before that.
+    const found = outdatedServers(Date.now() + 5000).filter((o) => o.pid === p.pid);
+    assert.equal(found.length, 1);
+    assert.equal(found[0].side, 'antigravity');
+    assert.equal(outdatedServers(0).filter((o) => o.pid === p.pid).length, 0, 'a server started after the change is fine');
+  } finally { p.kill(); }
+});

@@ -5,9 +5,10 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { paths } from './paths.js';
 import readline from 'node:readline';
 
-export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.5.0' };
+export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.6.0' };
 
 export class AppServer {
   /** Spawn `<bin> app-server` and run the initialize handshake. */
@@ -104,7 +105,12 @@ const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.
  * user's other work on that folder. Returns null if this Codex has no project API.
  */
 export async function ensureCodexProject(server, folder) {
-  const dir = realpath(folder);
+  let dir = realpath(folder);
+  let name = path.basename(dir);
+  // Antigravity's agent often works in its own scratch folder (~/.gemini/antigravity/brain/<conversation>/scratch/…).
+  // That is no project of the user's: gather all such tasks in one Codex project instead of a new one each time.
+  const scratch = realpath(path.join(paths.geminiHome, 'antigravity', 'brain'));
+  if (inside(dir, scratch)) { dir = scratch; name = 'Antigravity scratch'; }
   let projects = [];
   try {
     let cursor = null;
@@ -123,7 +129,7 @@ export async function ensureCodexProject(server, folder) {
   }
   if (best) return { ...best, created: false };
   try {
-    const r = await server.request('project/create', { idempotencyKey: `duet:${dir}`, name: path.basename(dir), roots: [{ path: dir }] }, 30000);
+    const r = await server.request('project/create', { idempotencyKey: `duet:${dir}`, name, roots: [{ path: dir }] }, 30000);
     return { id: r.project.id, name: r.project.name, root: dir, created: true };
   } catch { return null; }
 }
