@@ -36,6 +36,14 @@ if (prompt.includes('CLIMB')) {
   for (const pct of [86, 89, 92, 95]) { await sleep(150); limits(pct); }
   await sleep(2000); // a real run would go on; duet stops it at the threshold
 }
+// TOOLLOOP: calls the same tool with the same input over and over.
+if (prompt.includes('TOOLLOOP')) {
+  for (let i = 0; i < 20; i++) {
+    await sleep(50);
+    emit({ type: 'assistant', message: { model: 'claude-sonnet-5-5', content: [{ type: 'tool_use', id: `t${i}`, name: 'Bash', input: { command: 'npm test' } }] } });
+  }
+  await sleep(2000);
+}
 if (prompt.includes('LIMITHIT')) {
   emit({ type: 'result', subtype: 'error_during_execution', is_error: true, result: `Claude AI usage limit reached|${Math.floor(Date.now() / 1000) + 7200}` });
   process.exit(1);

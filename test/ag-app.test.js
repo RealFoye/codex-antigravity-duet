@@ -212,6 +212,24 @@ test('without Claude Code, Codex asks "Claude" as a Claude model in Antigravity,
   }
 });
 
+test('a conversation in the app that goes quiet, or repeats one command, is stopped', async () => {
+  const saved = { idle: process.env.DUET_IDLE_TIMEOUT_MIN, repeat: process.env.DUET_REPEAT_LIMIT };
+  try {
+    process.env.DUET_IDLE_TIMEOUT_MIN = '0.02';
+    const q = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'SLOW CMD:ls;' })).id, 20);
+    assert.equal(q.status, 'failed');
+    assert.match(q.error, /Stopped by duet: nothing happened for 0\.02 minutes/);
+    assert.equal((await appState()).convs[q.external_id].cancelled, true, 'the conversation in the app is stopped too');
+    delete process.env.DUET_IDLE_TIMEOUT_MIN;
+    process.env.DUET_REPEAT_LIMIT = '3';
+    const l = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, allow_edits: true, prompt: 'Fix CMD:npm test; CMD:npm test; CMD:npm test; CMD:npm test; CMD:npm test;' })).id, 20);
+    assert.equal(l.status, 'failed');
+    assert.match(l.error, /it ran the same command 3 times \(npm test\)/);
+  } finally {
+    for (const [k, v] of [['DUET_IDLE_TIMEOUT_MIN', saved.idle], ['DUET_REPEAT_LIMIT', saved.repeat]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
 test('cancel stops the conversation in the app', async () => {
   const t = await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'SLOW CMD:ls;' });
   let cur = t;

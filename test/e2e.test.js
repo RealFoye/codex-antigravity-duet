@@ -386,7 +386,7 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     assert.match(textOf(await ag.callTool({ name: 'read_inbox', arguments: {} })), /No new messages/);
 
     const still = await cx.callTool({ name: 'ask_antigravity', arguments: { prompt: 'SLOW one', cwd: WORK, wait_seconds: 1 } });
-    assert.match(textOf(still), /Still running after 1s\. Call task_wait/);
+    assert.match(textOf(still), /Still running after 1s\. To wait without spending tokens, run this command in the background[\s\S]*duet\.js" await t_[0-9a-f]+[\s\S]*task_wait/);
     assert.match(textOf(await cx.callTool({ name: 'bridge_status', arguments: {} })), /CLI \(agy\): agy 0\.0\.0-fake/);
     assert.ok((await ag.callTool({ name: 'task_wait', arguments: { task_id: 't_nope', wait_seconds: 0 } })).isError);
   } finally {

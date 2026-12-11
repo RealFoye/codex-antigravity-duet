@@ -74,6 +74,8 @@ export function ruleBody(me, peers) {
     '- Models: the first `ask_<agent>` lists that agent\'s models and thinking levels instead of starting. Show them to the user, let the user choose, save it with `set_<agent>_model`, then ask again. When the user wants another model or thinking level later ("换成 …", "思考等级调高"), call `set_<agent>_model`; `<agent>_models` lists them.',
     '- To discuss or challenge an answer, use `task_followup` on the finished task: it continues the same session, so the other agent keeps its context. Report the outcome of the discussion to the user.',
     '- "It writes, you review" (让它写/改，你来审查): call `ask_<agent>` with `isolate: true`. The other agent works in a separate git worktree and the result includes the diff. Review it yourself; if it is not good, send concrete changes with `task_followup` (same worktree, it redoes it); repeat until it is good, then `task_apply` brings it into the project (or `task_discard` drops it). Tell the user what you accepted and why.',
+    '- Waiting costs tokens: each `task_wait` call is a model turn. After handing a task over, run the await command the result gives you (`… duet.js await <id>`) in the background with your terminal tool, so you are told when it ends with no model calls in between; without background commands, use `task_wait` with a long `wait_seconds`.',
+    '- Keep tasks in bounds: pass `allowed_paths` when only some files should change (changes outside them are listed in the result). A task stops by itself after 60 minutes (`timeout_minutes` changes it), after 20 quiet minutes, or when it runs the same command over and over; then tell the user and decide with them how to go on.',
     '- Results show the tokens each task used. When duet stops for a usage limit or quota, tell the user and ask: wait and continue by itself after the reset (`resume_after_reset: true` with their words as `user_approval`), another model, or do it yourself.',
     peers.includes('antigravity') || (me === 'codex' && peers.includes('claude')) ? '- Antigravity\'s quota is per model. When the chosen model has none left, duet uses the user\'s fallback model (`set_antigravity_model` with `fallback`, e.g. a Claude model when Gemini runs out) or stops and lists the models that still have quota: tell the user and ask.' : '',
     '- Round limit: one conversation (a task and its follow-ups) may have a few rounds (5 by default). Then duet refuses more `task_followup`: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call `task_followup` with `user_approval` set to the user\'s words. Never start a new task to get around the limit.',
@@ -222,7 +224,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'duet',
     displayName: 'Codex bridge (duet)',
-    version: '0.7.0',
+    version: '0.8.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 

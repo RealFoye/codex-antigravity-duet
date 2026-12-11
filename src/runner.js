@@ -57,6 +57,7 @@ export function finishChanges(task, tracker) {
   if (!changes.diff.trim()) return readOnly ? '' : `\n\n---\n[duet] No file changes (${where}).`;
   const file = path.join(jobDir(task.id), 'changes.diff');
   fs.writeFileSync(file, changes.diff);
+  const outside = outsideAllowed(task, changes);
   const lines = [
     '', '', '---',
     readOnly
@@ -64,6 +65,7 @@ export function finishChanges(task, tracker) {
       : `[duet] Files changed by this task (${where}):`,
     ...changes.files.map((f) => `  ${f}`),
     `Full diff: ${file}`,
+    ...(outside.length ? [`[duet] Outside the allowed paths (${task.options.allowed_paths.join(', ')}): ${outside.join(', ')}. Check whether these changes were needed.`] : []),
   ];
   if (readOnly && tracker.snap) lines.push(`To undo exactly these changes: git -C "${tracker.snap.root}" apply -R "${file}"`);
   if (changes.diff.length <= INLINE_DIFF_LIMIT) lines.push('```diff', changes.diff.trimEnd(), '```');
@@ -74,6 +76,97 @@ export function finishChanges(task, tracker) {
       : 'Next: review it; use task_followup to ask for changes.');
   }
   return lines.join('\n');
+}
+
+/** "src", "src/**", "test/*.js", "a.txt": a folder (and all inside it), a file, or a glob. */
+function matchesPath(name, pattern) {
+  const p = pattern.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!p || p === '.') return true;
+  if (name === p || name.startsWith(`${p}/`)) return true;
+  if (!p.includes('*')) return false;
+  const re = new RegExp(`^${p.split('**').map((part) => part.split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*')}$`);
+  return re.test(name);
+}
+
+/** Changed files outside task.options.allowed_paths (paths relative to the task's folder). */
+export function outsideAllowed(task, changes) {
+  const allowed = task.options?.allowed_paths;
+  if (!allowed?.length || !changes?.names?.length) return [];
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  // Changed names are relative to the repository (or worktree) root; allowed paths to the task's folder.
+  const projectRoot = real(task.meta?.worktree ? task.meta.worktree.root : changes.root);
+  const base = real(task.cwd || projectRoot);
+  const rel = allowed.map((a) => path.relative(projectRoot, path.resolve(base, a)).split(path.sep).join('/'));
+  return changes.names.filter((n) => !rel.some((r) => matchesPath(n, r)));
+}
+
+// ---- keeping a task in bounds: time, silence, repeated commands --------------------------
+
+const minutes = (v, fallback) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : fallback; };
+
+/** A task's limits: total minutes, minutes without any activity, and how often one command may repeat. */
+export function taskLimits(task) {
+  return {
+    totalMin: minutes(task.options?.timeout_minutes, minutes(process.env.DUET_TASK_TIMEOUT_MIN, 60)),
+    idleMin: minutes(process.env.DUET_IDLE_TIMEOUT_MIN, 20),
+    repeat: Math.max(2, Math.floor(minutes(process.env.DUET_REPEAT_LIMIT, 8))),
+  };
+}
+
+/**
+ * Watches a running task and calls stop(reason) once when it runs too long, goes quiet too
+ * long, or runs the same command over and over (an agent going in circles).
+ * Call touch() on any activity and command(cmd) for each command it runs.
+ */
+export function watchdog(task, stop) {
+  const lim = taskLimits(task);
+  let last = Date.now();
+  let stopped = null;
+  const counts = new Map();
+  const fire = (reason, detail) => {
+    if (stopped) return;
+    stopped = { reason, detail, limits: lim };
+    try { stop(stopped); } catch { /* best effort */ }
+  };
+  const total = setTimeout(() => fire('time', `it ran for ${lim.totalMin} minutes, the time limit for one task`), lim.totalMin * 60000);
+  const idleMs = lim.idleMin * 60000;
+  const quiet = setInterval(() => { if (Date.now() - last > idleMs) fire('idle', `nothing happened for ${lim.idleMin} minutes`); }, Math.min(30000, Math.max(250, idleMs / 4)));
+  return {
+    touch() { last = Date.now(); },
+    command(cmd) {
+      last = Date.now();
+      const key = String(cmd || '').trim();
+      if (!key) return;
+      const n = (counts.get(key) || 0) + 1;
+      counts.set(key, n);
+      if (n >= lim.repeat) fire('loop', `it ran the same command ${n} times (${key.slice(0, 160)}), which looks like going in circles`);
+    },
+    get stopped() { return stopped; },
+    done() { clearTimeout(total); clearInterval(quiet); },
+  };
+}
+
+/** The error for a task the watchdog stopped. */
+export function stoppedError(agent, s) {
+  return [
+    `Stopped by duet: ${s.detail}.`,
+    `What ${agent} did so far is in the result above and in its session. Tell the user. To go on, task_followup continues the same session${s.reason === 'time' ? ' (pass timeout_minutes for a longer limit)' : ''}; if it was going in circles, say what to do differently.`,
+  ].join('\n');
+}
+
+/** What every agent that is handed a task is told about working unattended. */
+export function workerRules(task) {
+  return [
+    'Nobody can answer questions while you work: do not stop to ask whether to go on or which option to take. Make a reasonable choice, finish the whole task, and say in your report what you chose and why. Stop early only if something outside your control blocks you, and say what.',
+    task.options?.allowed_paths?.length ? `Only change files under: ${task.options.allowed_paths.join(', ')} (relative to the task's folder). Changes anywhere else are reported to whoever handed you this task.` : '',
+  ].filter(Boolean);
+}
+
+/** A note when an answer ends with a question that nobody was there to answer. */
+export function questionNote(answer) {
+  const last = String(answer || '').trim().split('\n').map((l) => l.replace(/[*_`>#\s]+$/g, '').trim()).filter(Boolean).pop() || '';
+  if (!/[?？]$/.test(last)) return '';
+  return '\n\n[duet] The answer ends with a question, and nobody was there to answer it while the task ran. If it needs the user\'s decision, ask the user; otherwise reply with task_followup and your decision.';
 }
 
 export function isAlive(pid) {

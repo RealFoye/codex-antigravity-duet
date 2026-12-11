@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { paths, duetServerProcesses } from './paths.js';
 import { runningShims, SHIM_VERSION } from './mcp-shim.js';
-import { describeTools } from './mcp.js';
+import { describeTools, VERSION } from './mcp.js';
 import { peersOf, claudeBin, claudeInstalled } from './agents.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
@@ -88,9 +88,12 @@ export async function serversNeedingRestart() {
       continue;
     }
     if (!s.served) continue;
+    // A server still on an older version switches at the app's next duet call (and tells the app to
+    // reload its tools then): nothing to do. Only an app that was told and did not reload needs a restart.
+    if (s.version !== VERSION) continue;
     try { hashes[s.side] ??= (await describeTools(s.side)).hash; } catch { continue; }
-    if (s.served !== hashes[s.side]) {
-      out.push({ status: 'warn', name: `${APP_NAME[s.side] || s.side}: new tool options`, detail: 'duet\'s tools changed since this app loaded them; duet asked it to reload them. Calls already use the new version; if the app does not show the new options, restart it', fix: RESTART[s.side] });
+    if (s.served !== hashes[s.side] && !out.some((o) => o.name.startsWith(`${APP_NAME[s.side] || s.side}:`))) {
+      out.push({ status: 'warn', name: `${APP_NAME[s.side] || s.side}: new tool options not shown`, detail: 'duet\'s tools changed and duet asked this app to reload them, but it has not; calls already use the new version, only the new options are not visible', fix: RESTART[s.side] });
     }
   }
   return out;

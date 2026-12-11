@@ -320,9 +320,11 @@ export async function runInApp(app, { cascadeId, folder, workspace, text, title,
   let scanFrom = before;
 
   // Read new steps, and decline any approval request among them. Returns how many it declined.
+  let seen = 0;
   const scan = async () => {
     const r = await rpc(app, 'GetCascadeTrajectorySteps', { cascadeId, stepOffset: scanFrom }, { timeoutMs: 60000 });
     (r.steps || []).forEach((s, i) => { steps[scanFrom - before + i] = s; });
+    for (; seen < steps.length; seen++) if (steps[seen]) hooks.onStep?.(steps[seen]); // each new step, once
     let n = 0;
     for (let i = scanFrom - before; i < steps.length; i++) {
       const s = steps[i];

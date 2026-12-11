@@ -19,6 +19,7 @@ Delegate from the terminal
                                                      --check runs a test command afterwards (e.g. "npm test")
   duet tasks [--limit N]                             Recent tasks
   duet task <id> [--wait SECS]                       Show (or wait for) one task
+  duet await <id> [--timeout SECS]                   Wait until it ends, then print it (for agents: run it in the background)
   duet followup <id> [--wait SECS] [--allow-edits] [--check CMD] "prompt"   Continue the same Codex thread / Antigravity conversation
   duet apply <id>                                    Bring an isolated task's changes into the project
   duet discard <id>                                  Drop an isolated task's changes
@@ -114,9 +115,13 @@ export async function main(argv) {
       try {
         if (!(await waitForStart(rest[0]))) return; // cancelled while waiting for a limit to reset
         await run(rest[0]);
+        const { writeFinal } = await import('./tasks.js');
+        const { hub } = await import('./hub.js');
+        writeFinal(hub().getTask(rest[0]));
       } catch (e) {
         const { hub } = await import('./hub.js');
         if (hub().getTask(rest[0])) hub().updateTask(rest[0], { status: 'failed', error: e.message });
+        (await import('./tasks.js')).writeFinal(hub().getTask(rest[0]));
         throw e;
       }
       return;
@@ -238,6 +243,14 @@ export async function main(argv) {
       if (!positionals[0]) die('Usage: duet task <task-id>');
       const { waitFor, describe } = await import('./tasks.js');
       show(await waitFor(positionals[0], Number(values.wait || 0)), describe);
+      return;
+    }
+
+    case 'await': {
+      const { values, positionals } = opt({ timeout: { type: 'string' } });
+      if (!positionals[0]) die('Usage: duet await <task-id> [--timeout SECS]');
+      const { awaitTask } = await import('./tasks.js');
+      process.exitCode = await awaitTask(positionals[0], { timeoutSec: values.timeout ? Number(values.timeout) : null, log: (s) => process.stderr.write(`${s}\n`) });
       return;
     }
 

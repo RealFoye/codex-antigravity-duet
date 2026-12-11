@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## 0.8.0 — 2026-12-11
+
+- **Waiting costs no tokens.** A task that is still running comes back with `duet await <id>`: the agent runs it in the background with its terminal tool and is told when the task ends, instead of calling `task_wait` (a model turn each time) over and over. `await` reads a result file, so it also works from inside an agent's sandbox.
+- **Every task has limits.** It stops after 60 minutes (`timeout_minutes`), after 20 minutes without activity, or when it runs the same command 8 times; what it did is kept and `task_followup` continues it.
+- **No stopping to ask.** Workers are told nobody can answer while they work; an answer that still ends with a question is flagged.
+- **`allowed_paths`**: the worker is told which files it may change, and files changed outside them are listed in the result.
+
+中文：
+
+- **等结果不花 token**：任务还在跑时，返回里给出 `duet await <编号>`，agent 用终端工具在后台运行，任务结束时被通知，不用一次次调用 `task_wait`（每次都是一次模型调用）。`await` 读的是结果文件，在 agent 的沙盒里也能用。
+- **每个任务都有限制**：跑满 60 分钟（`timeout_minutes`）、20 分钟没动静、或同一条命令跑了 8 次，就自动停下；已做的部分保留，`task_followup` 可以接着做。
+- **不准半途停下来问**：告诉干活的一方没人能回答它；回答仍以提问结尾时会标出来。
+- **`allowed_paths`**：告诉干活的一方只能改哪些文件，越界改动的文件会在结果里列出。
+
 ## 0.7.0 — 2026-12-11
 
 - **Claude Code joins: any two of Codex, Antigravity and Claude, or all three.** `install --agents codex,antigravity,claude` (or any two) sets duet up for those; running `install` again keeps the choice. Each app only gets `ask_<agent>` tools for the others that are set up. duet is added to Claude Code with its own `claude mcp add-json` (user scope); `CLAUDE.md` is not touched.

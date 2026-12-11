@@ -102,7 +102,21 @@ async function appServer() {
           for (const k of Object.keys(call)) t.tokens[k] += call[k];
           note('thread/tokenUsage/updated', { turnId, tokenUsage: { total: { ...t.tokens }, last: call } });
         }
-        if (text.includes('SLOW')) await new Promise((r) => setTimeout(r, 3000));
+        if (text.includes('SLOW')) {
+          for (let i = 0; i < 30; i++) { // 3 seconds of silence, unless interrupted
+            await new Promise((r) => setTimeout(r, 100));
+            if (t.interrupted) { note('turn/completed', { turn: { id: turnId, status: 'interrupted' } }); return; }
+          }
+        }
+        // REPEAT:<command>; runs the same command again and again (an agent going in circles).
+        const again = text.match(/REPEAT:([^;]*);/)?.[1];
+        if (again) {
+          for (let i = 0; i < 20; i++) {
+            await new Promise((r) => setTimeout(r, 50));
+            if (t.interrupted) { note('turn/completed', { turn: { id: turnId, status: 'interrupted' } }); return; }
+            note('item/completed', { turnId, item: { type: 'commandExecution', id: `c${i}`, command: again, status: 'completed', exitCode: 1 } });
+          }
+        }
         if (text.includes('PLEASE FAIL')) {
           process.stderr.write('something went wrong\n');
           note('error', { turnId, willRetry: false, error: { message: 'fake failure' } });
@@ -121,6 +135,7 @@ async function appServer() {
           `project=${t.projectId || 'none'} name=${t.name || threads['fake-thread-1']?.name || 'none'} delegated=${process.env.DUET_DELEGATED}`,
           `DEV<<${t.developerInstructions || ''}>>`,
           `PROMPT<<${text}>>`,
+          ...(text.includes('ASKBACK') ? ['', 'Should I also update the docs?'] : []),
         ].join('\n');
         note('item/completed', { turnId, item: { type: 'agentMessage', id: 'i2', text: summary, phase: 'final_answer' } });
         note('turn/completed', { turn: { id: turnId, status: 'completed' } });

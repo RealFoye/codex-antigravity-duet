@@ -9,7 +9,7 @@ import { codexCatalog } from './models.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { AppServer, ensureCodexProject } from './codex-appserver.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
 import { fromCodex, codexTurnUsage, saveCodexQuota, saveCodexBlocked, limitTracker, quotaStopPct, when } from './usage.js';
 import { checkTask } from './check.js';
 
@@ -25,6 +25,7 @@ function instructions(task) {
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
     'If the task lists acceptance criteria, say for each one whether it is met.',
+    ...workerRules(task),
   ].filter(Boolean).join('\n');
 }
 
@@ -111,11 +112,16 @@ async function runCodexAppServer(task) {
   let stoppedFor = null;
   let limitHitUntil = null;
   const interrupt = () => { if (threadId && turnId) server.request('turn/interrupt', { threadId, turnId }, 5000).catch(() => {}); };
+  // Stop a turn that runs too long, goes quiet, or repeats the same command over and over.
+  const watch = watchdog(task, () => interrupt());
   let finish;
   const finished = new Promise((r) => { finish = r; });
   server.onNotification((m) => {
     const p = m.params || {};
     if (m.method === '__exit') { finish({ status: 'failed', error: { message: p.reason } }); return; }
+    watch.touch();
+    if (m.method === 'item/completed' && p.item?.type === 'commandExecution') watch.command(p.item.command);
+    if (m.method === 'item/completed' && p.item?.type === 'mcpToolCall') watch.command(`${p.item.tool} ${JSON.stringify(p.item.arguments)}`);
     if (threadId && p.threadId && p.threadId !== threadId) return;
     if (m.method === 'account/rateLimits/updated') {
       try { saveCodexQuota(p.rateLimits); } catch { /* not essential */ }
@@ -179,11 +185,12 @@ async function runCodexAppServer(task) {
     });
     turnId = r.turn?.id || null;
     if (turnId) h.updateTask(taskId, { meta: { turn_id: turnId } });
-    if (stoppedFor) interrupt(); // a limit was reached before the turn id was known
+    if (stoppedFor || watch.stopped) interrupt(); // stopped before the turn id was known
     turn = await finished;
   } catch (e) {
     turn = { status: 'failed', error: { message: e.message } };
   } finally {
+    watch.done();
     process.removeListener('SIGTERM', onTerm);
     // Let a failing server's last stderr lines arrive before it is stopped.
     if (turn?.status !== 'completed') await new Promise((r) => setTimeout(r, 150));
@@ -196,7 +203,9 @@ async function runCodexAppServer(task) {
   const usage = codexTurnUsage(firstUsage, lastUsage);
   const limitUse = limits.used();
   const meta = { steps, usage, ...(limitUse.length ? { limit_used: limitUse } : {}) };
-  if (stoppedFor) {
+  if (watch.stopped && !stoppedFor) {
+    h.updateTask(taskId, { status: 'failed', result: ((result || '') + changes).trim() || null, error: stoppedError('Codex', watch.stopped), meta: { ...meta, stopped: watch.stopped.reason } });
+  } else if (stoppedFor) {
     h.updateTask(taskId, {
       status: 'failed',
       result: ((result || '') + changes).trim() || null,
@@ -208,7 +217,7 @@ async function runCodexAppServer(task) {
     });
   } else if (turn.status === 'completed' && !(failure && !result)) {
     const check = await checkTask(task, cwd);
-    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { ...meta, ...(check.meta ? { check: check.meta } : {}) } });
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + questionNote(result) + changes + check.text, meta: { ...meta, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
     h.updateTask(taskId, {
@@ -254,13 +263,17 @@ async function runCodexExec(task) {
   let failure = '';
   let steps = 0;
   let usage = null;
+  let childPid = null;
+  const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
   const { code, stderr, spawnError } = await runJsonl(codexBin(), buildCodexArgs(task, lastFile, model), {
     cwd: workDir(task),
     env: delegatedEnv(),
     input: isFollowUp ? task.prompt : frame(task),
     eventsFile: path.join(dir, 'events.jsonl'),
-    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }),
+    onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }); },
     onEvent: (ev) => {
+      watch.touch();
+      if (ev.type === 'item.completed' && ev.item?.type === 'command_execution') watch.command(ev.item.command);
       if (ev.type === 'thread.started' && ev.thread_id) h.updateTask(taskId, { external_id: ev.thread_id });
       else if (ev.type === 'item.completed') {
         steps += 1;
@@ -272,14 +285,17 @@ async function runCodexExec(task) {
     },
   });
 
+  watch.done();
   if (h.getTask(taskId).status === 'cancelled') return;
   let result = '';
   try { result = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no final message file */ }
   result = result || lastAgentMessage;
   const changes = finishChanges(task, tracker);
-  if (code === 0 && !failure) {
+  if (watch.stopped) {
+    h.updateTask(taskId, { status: 'failed', result: ((result || '') + changes).trim() || null, error: stoppedError('Codex', watch.stopped), meta: { steps, exit_code: code, usage, stopped: watch.stopped.reason } });
+  } else if (code === 0 && !failure) {
     const check = await checkTask(task, workDir(task));
-    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { steps, exit_code: code, usage, ...(check.meta ? { check: check.meta } : {}) } });
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + questionNote(result) + changes + check.text, meta: { steps, exit_code: code, usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     const err = spawnError ? `Could not start codex (${codexBin()}): ${spawnError}` : failure;
     h.updateTask(taskId, {

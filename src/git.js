@@ -51,7 +51,8 @@ export function changesSince(snap) {
     diff += git(root, ['diff', '--no-index', '--binary', '--', '/dev/null', f], { allowExit1: true });
     stat.push(` ${f} (new file)`);
   }
-  return { diff, files: stat.map((l) => l.trim()) };
+  const names = [...git(root, ['diff', '--name-only', snap.base, '--']).split('\n').filter(Boolean), ...created];
+  return { diff, files: stat.map((l) => l.trim()), names, root };
 }
 
 // ---- worktrees ----------------------------------------------------------------
@@ -79,7 +80,8 @@ export function worktreeChanges(wt) {
   const diff = git(wt.path, ['diff', '--cached', '--binary', 'HEAD']);
   const files = git(wt.path, ['diff', '--cached', '--stat=100', 'HEAD']).trimEnd().split('\n').filter(Boolean);
   if (files.length) files.pop();
-  return { diff, files: files.map((l) => l.trim()) };
+  const names = git(wt.path, ['diff', '--cached', '--name-only', 'HEAD']).split('\n').filter(Boolean);
+  return { diff, files: files.map((l) => l.trim()), names, root: wt.path };
 }
 
 /**

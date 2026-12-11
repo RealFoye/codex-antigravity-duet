@@ -7,14 +7,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
-import { delegate, followUp, waitFor, cancel, refresh, describe, applyTask, discardTask, maxRounds, MAX_WAIT_SECONDS } from './tasks.js';
+import { delegate, followUp, waitFor, cancel, refresh, describe, applyTask, discardTask, maxRounds, awaitCommand, MAX_WAIT_SECONDS } from './tasks.js';
 import { PRETTY as pretty, SESSION_WORD, peersOf, installedAgents } from './agents.js';
 import { quotaStopPct } from './usage.js';
 import { findApp, appModels } from './ag-app.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice, claudeRoutes } from './models.js';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.8.0';
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
 export const setModelTool = (peer) => `set_${peer}_model`;
@@ -34,7 +34,8 @@ function instructions(me, peers) {
     `- Round limit: one conversation (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.`,
     peers.includes('codex') ? `- Codex limits: results show the tokens each task used and how much of Codex's limits it took. When a limit is ${quotaStopPct()}% used, duet stops handing work to Codex (also mid-task); tell the user and go on only with their words as user_approval, or resume_after_reset.` : '',
     peers.includes('antigravity') || (peers.includes('claude') && me === 'codex') ? '- Antigravity quota is per model: when the chosen one has none left, duet uses the user\'s fallback model or stops and lists the models that still have quota; tell the user and ask.' : '',
-    '- Results show the tokens each task used.',
+    '- Results show the tokens each task used. A task stops by itself after 60 minutes, after 20 quiet minutes, or when it runs the same command over and over (timeout_minutes changes the first).',
+    '- Waiting costs tokens: every task_wait call is a model turn. After handing a task over, run the await command the result gives you in the background (your terminal tool\'s background mode) and you are told when it ends, with no model calls in between. Without background commands, use task_wait with a long wait_seconds.',
     '- task_wait / task_list / task_cancel: follow tasks you handed over.',
     `- send_message / read_inbox: short notes between the agents, no task attached.`,
     'If your prompt starts with "[duet task <id>]", the task was handed to you: just do it; your final answer goes back automatically.',
@@ -73,11 +74,21 @@ async function waitWithProgress(taskId, seconds, extra) {
 function afterWait(task, waited) {
   const body = describe(task);
   if (TERMINAL.has(task.status)) return text(body);
-  return text(`${body}\n\nStill ${task.status}${waited ? ` after ${waited}s` : ''}. Call task_wait with task_id="${task.id}" again to keep waiting.`);
+  return text([
+    body,
+    '',
+    `Still ${task.status}${waited ? ` after ${waited}s` : ''}. To wait without spending tokens, run this command in the background (your terminal tool's background mode, so you are told when it ends); its output is the result:`,
+    awaitCommand(task),
+    `If you cannot run commands in the background, call task_wait with task_id="${task.id}" and a long wait_seconds (up to ${MAX_WAIT_SECONDS}); each call is a model turn, so do not call it over and over with short waits.`,
+  ].join('\n'));
 }
 
 const checkArg = (peer) => z.string().optional()
   .describe(`A command that shows whether the work is right, e.g. "npm test" or "pytest -q". duet runs it after ${pretty[peer]} finishes, in Codex's sandbox (no network, writes only in the folder), and adds PASSED/FAILED and its output to the result. Test, build and lint commands only.`);
+const allowedArg = z.array(z.string()).optional()
+  .describe('Files and folders the task may change, relative to cwd (e.g. ["src/editor", "test/editor.test.ts", "docs/*.md"]). The other agent is told; changes outside them are listed in the result. Follow-ups keep them.');
+const timeoutArg = z.number().positive().max(24 * 60).optional()
+  .describe('Stop the task after this many minutes (default 60). It also stops after 20 minutes without any activity, or when it runs the same command over and over.');
 const resumeArg = z.boolean().optional()
   .describe('Only after duet stopped because a usage limit or quota was reached, and the user agreed (pass their words as user_approval): wait in the background until it resets, then start automatically.');
 const approvalArg = z.string().optional()
@@ -97,11 +108,12 @@ export function buildServer(me, peers = peersOf(me)) {
     description: 'Get a task\'s status and result, waiting up to wait_seconds for it to finish. Call again if it is still running.',
     inputSchema: {
       task_id: z.string(),
-      wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe('Default 120.'),
+      wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe(`Default ${me === 'codex' ? 600 : me === 'claude' ? 300 : 50}. Prefer the background await command: it costs no tokens while waiting.`),
     },
     annotations: readOnly,
   }, safe(async (a, extra) => {
-    const secs = a.wait_seconds ?? 120;
+    // Antigravity gives up on long tool calls, so it waits briefly; the others can wait long.
+    const secs = a.wait_seconds ?? (me === 'codex' ? 600 : me === 'claude' ? 300 : 50);
     return afterWait(await waitWithProgress(a.task_id, secs, extra), secs);
   }));
 
@@ -112,6 +124,8 @@ export function buildServer(me, peers = peersOf(me)) {
       task_id: z.string().describe('The earlier task to continue.'),
       prompt: z.string(),
       check: z.string().optional().describe('Acceptance check command for this round; by default the earlier task\'s check runs again. "" drops it.'),
+      allowed_paths: allowedArg,
+      timeout_minutes: timeoutArg,
       user_approval: approvalArg,
       resume_after_reset: resumeArg,
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
@@ -120,7 +134,7 @@ export function buildServer(me, peers = peersOf(me)) {
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
   }, safe(async (a, extra) => {
-    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
+    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, check: a.check, allowed_paths: a.allowed_paths, timeout_minutes: a.timeout_minutes, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));
@@ -210,6 +224,8 @@ function registerPeerTools(server, me, peer, readOnly) {
       allow_edits: allowEdits(peer),
       isolate: z.boolean().optional().describe(`Work in a separate git worktree of cwd (implies allow_edits): the project is not touched until you review the diff and call task_apply. Use for "${pretty[peer]} writes, you review" loops. cwd must be inside a git repository with at least one commit.`),
       check: checkArg(peer),
+      allowed_paths: allowedArg,
+      timeout_minutes: timeoutArg,
       user_approval: approvalArg,
       resume_after_reset: resumeArg,
       title: z.string().optional().describe('Short title for the task list.'),
@@ -235,7 +251,7 @@ function registerPeerTools(server, me, peer, readOnly) {
     const route = peer === 'claude' ? claudeRoutes(me).chosen : null;
     const to = route === 'antigravity' ? 'antigravity' : peer;
     const model = route === 'antigravity' ? (a.model || getChoice('claude')?.model) : a.model;
-    const task = await delegate({ from: me, to, as: peer === 'claude' && to !== 'claude' ? 'claude' : undefined, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model, effort: a.effort ?? (route === 'antigravity' ? getChoice('claude')?.effort : undefined), check: a.check, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
+    const task = await delegate({ from: me, to, as: peer === 'claude' && to !== 'claude' ? 'claude' : undefined, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model, effort: a.effort ?? (route === 'antigravity' ? getChoice('claude')?.effort : undefined), check: a.check, allowed_paths: a.allowed_paths, timeout_minutes: a.timeout_minutes, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));

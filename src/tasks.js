@@ -1,7 +1,9 @@
 // Delegation logic shared by the MCP server and the CLI.
 import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
+import fs from 'node:fs';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
+import { paths, nodeBin, CLI_PATH } from './paths.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
 import { findApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, modelsWithQuota, slugOfLabel } from './ag-app.js';
 import { getChoice, validate, resolveModel, agyModels } from './models.js';
@@ -187,6 +189,8 @@ export async function delegate(opts) {
       ...(useEffort ? { effort: useEffort } : {}),
       ...(check ? { check } : {}),
       ...(startAt ? { start_at: startAt } : {}),
+      ...(opts.allowed_paths?.length ? { allowed_paths: opts.allowed_paths.map(String) } : {}),
+      ...(Number(opts.timeout_minutes) > 0 ? { timeout_minutes: Number(opts.timeout_minutes) } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
       ...(opts.backend ? { backend: opts.backend } : {}),
     },
@@ -223,7 +227,7 @@ const RUNNER = { codex: '_run-codex', antigravity: '_run-agy', claude: '_run-cla
  * After maxRounds() rounds an agent is stopped until the user agrees to go on; it then
  * passes the user's words as user_approval. Follow-ups the user starts (from 'user') are not limited.
  */
-export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, user_approval, resume_after_reset }) {
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, allowed_paths, timeout_minutes, user_approval, resume_after_reset }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -253,6 +257,8 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     effort,
     // The same check as before, unless a new one is given ("" drops it).
     check: check === undefined ? prev.options.check : check,
+    allowed_paths: allowed_paths ?? prev.options.allowed_paths,
+    timeout_minutes: timeout_minutes ?? prev.options.timeout_minutes,
     user_approval,
     resume_after_reset,
     session_id: open.external_id,
@@ -304,7 +310,9 @@ export function discardTask(taskId) {
 
 export function refresh(task) {
   if (!task || TERMINAL.has(task.status)) return task;
-  return refreshRunnerTask(task);
+  const now = refreshRunnerTask(task);
+  if (TERMINAL.has(now.status)) writeFinal(now); // its runner died without reporting
+  return now;
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -325,7 +333,45 @@ export function cancel(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
   if (TERMINAL.has(task.status)) return task;
-  return cancelRunnerTask(task);
+  const cancelled = cancelRunnerTask(task);
+  writeFinal(cancelled);
+  return cancelled;
+}
+
+// ---- waiting without spending tokens --------------------------------------------------------
+
+/** Write a finished task's details where `duet await` can read them without opening the database. */
+export function writeFinal(task) {
+  if (!task || !TERMINAL.has(task.status)) return;
+  try { fs.writeFileSync(path.join(jobDir(task.id), 'final.json'), JSON.stringify({ status: task.status, text: describe(task) })); } catch { /* await falls back to the database */ }
+}
+
+/** The command an agent runs in the background to be told when a task ends (no model calls while it waits). */
+export const awaitCommand = (task) => `"${nodeBin()}" --disable-warning=ExperimentalWarning "${CLI_PATH}" await ${task.id}`;
+
+/**
+ * Block until the task ends, then print its details. A line on stderr now and then shows it is
+ * alive. Exit code: 0 finished, 1 no such task, 124 --timeout passed (the task keeps running).
+ */
+export async function awaitTask(id, { timeoutSec = null, log = () => {} } = {}) {
+  const beat = (Number(process.env.DUET_AWAIT_HEARTBEAT_SEC) || 60) * 1000;
+  const file = path.join(paths.jobsDir, id, 'final.json');
+  const start = Date.now();
+  let nextBeat = start + beat;
+  for (;;) {
+    try { process.stdout.write(`${JSON.parse(fs.readFileSync(file, 'utf8')).text}\n`); return 0; } catch { /* not finished yet */ }
+    try {
+      // When the database can be reached (not from inside a sandbox), it also notices a runner that died.
+      const t = refresh(hub().getTask(id));
+      if (!t) { log(`No task ${id}.`); return 1; }
+      if (TERMINAL.has(t.status)) { writeFinal(t); continue; }
+    } catch {
+      if (!fs.existsSync(path.dirname(file))) { log(`No task ${id}.`); return 1; }
+    }
+    if (timeoutSec && Date.now() - start > timeoutSec * 1000) { log(`[duet] ${id} is still running after ${timeoutSec}s; it goes on in the background.`); return 124; }
+    if (Date.now() >= nextBeat) { log(`[duet] ${Math.round((Date.now() - start) / 1000)}s: ${id} still running`); nextBeat += beat; }
+    await sleep(Math.min(2000, beat));
+  }
 }
 
 /** Where the user can open this task's conversation themselves. */

@@ -145,8 +145,8 @@ Tools:
 
 | Tool | What it does |
 | --- | --- |
-| `ask_codex` / `ask_antigravity` / `ask_claude` (for the others set up) | Hand a task to another agent; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree; `check` gives a test command to run afterwards |
-| `task_wait` | Wait for the result (up to 10 minutes per call; call again if it is not done) |
+| `ask_codex` / `ask_antigravity` / `ask_claude` (for the others set up) | Hand a task to another agent; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree; `check` gives a test command to run afterwards; `allowed_paths` limits which files may change; `timeout_minutes` changes the 60-minute limit |
+| `task_wait` | Wait for the result (up to 10 minutes per call). Better: run the `await` command a running task gives, in the background, which costs no tokens while waiting |
 | `task_followup` | Continue the same Codex thread / Antigravity conversation, for multi-round discussion; it runs the same `check` again. Past the round limit it needs `user_approval` (your words agreeing to go on) |
 | `codex_models` / `antigravity_models` / `claude_models` | List that agent's models and thinking levels, and the current choice (`claude_models` shows Claude Code's and Antigravity's Claude models) |
 | `set_codex_model` / `set_antigravity_model` | Save the model and thinking level you chose (`default` = the other side's own default), and optionally a `fallback` model for when its quota is used up |
@@ -212,12 +212,20 @@ Antigravity reviews the diff
 - Antigravity reports quota per model (`duet status`, and next to each model in `duet models --for antigravity`). If the chosen model has none left, duet uses your fallback model, or asks.
 - After a stop, the agent can ask you whether to continue automatically after the reset (`resume_after_reset`): the task waits in the background and starts by itself. `duet cancel <id>` stops it waiting.
 
+### Waiting, limits and scope
+
+- **Waiting costs no tokens if the agent waits in the background.** Every `task_wait` call is a model turn that sends the whole conversation again. So a task that is still running comes back with a command, `node …/bin/duet.js await <task id>`: the agent runs it in the background with its terminal tool (Antigravity and Claude Code tell the agent when a background command ends) and makes no model calls until the task is done. `await` prints a short "still running" line every minute and the result at the end. Without background commands, `task_wait` with a long wait is the fallback (Codex waits up to 10 minutes per call).
+- **Limits on every task.** A task stops by itself after 60 minutes (`timeout_minutes` changes it per task, `DUET_TASK_TIMEOUT_MIN` for all), after 20 minutes with no activity (`DUET_IDLE_TIMEOUT_MIN`), or when it runs the same command 8 times (`DUET_REPEAT_LIMIT`), which usually means going in circles. What it did so far is kept, and `task_followup` continues the same session.
+- **No stopping to ask.** The agent that does the work is told that nobody can answer questions while it works: make a reasonable choice, finish, and explain it in the report. If an answer still ends with a question, the result says so, so the agent who handed it over can ask the user or reply.
+- **Allowed paths.** `allowed_paths` (e.g. `["src/editor", "test/*.test.ts"]`) tells the other agent which files it may change, and the result lists any file changed outside them. It is a check after the fact, not a lock; for a hard boundary use `isolate: true` and review the diff.
+
 ## Command line
 
 ```text
 duet delegate --to codex|antigravity|claude [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "task"
 duet tasks                     Recent tasks
 duet task <id> [--wait SECS]   Show / wait for one task
+duet await <id> [--timeout S]  Wait until a task ends, then print it (agents run it in the background)
 duet followup <id> [--allow-edits] "more"
 duet apply <id>                Bring an isolated task's changes into the project
 duet discard <id>              Drop an isolated task's changes

@@ -11,7 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { which, paths } from './paths.js';
 import { hub } from './hub.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
 import { fromAntigravity, when } from './usage.js';
 import { checkTask } from './check.js';
 import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaOf } from './ag-app.js';
@@ -64,6 +64,7 @@ function frame(task, { app = false } = {}) {
     'self-contained report: what you found or did, which files you changed, and anything left open.',
     'If the task lists acceptance criteria, say for each one whether it is met.',
     task.options.check ? `When you finish, duet runs \`${task.options.check}\` to check the work; make sure it passes.` : '',
+    ...workerRules(task),
   ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
 }
 
@@ -147,6 +148,8 @@ async function runAgyAppTask(task, app) {
   h.updateTask(taskId, { meta: { runner_pid: process.pid, backend: 'app', model: opts.model || 'default', ...(note ? { model_note: note } : {}) } });
 
   let cascadeId = opts.session_id || null;
+  // Stop a conversation that runs too long, goes quiet, or repeats the same command over and over.
+  const watch = watchdog(task, () => { if (cascadeId) cancelInApp(app, cascadeId).catch(() => {}); });
   const onTerm = async () => {
     if (cascadeId) { try { await cancelInApp(app, cascadeId); } catch { /* best effort */ } }
     process.exit(0);
@@ -169,9 +172,16 @@ async function runAgyAppTask(task, app) {
           h.updateTask(taskId, { external_id: id, ...(project ? { meta: { ag_project: project } } : {}) });
         },
         onProgress: (steps) => { if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } }); },
+        onStep: (st) => {
+          watch.touch();
+          const call = st.runCommand?.commandLine || st.runCommand?.proposedCommandLine
+            || (st.metadata?.toolCall ? `${st.metadata.toolCall.name} ${st.metadata.toolCall.argumentsJson || ''}` : null);
+          if (call) watch.command(call);
+        },
       },
     });
   } finally {
+    watch.done();
     process.removeListener('SIGTERM', onTerm);
   }
 
@@ -181,9 +191,13 @@ async function runAgyAppTask(task, app) {
     ? `\n\n[duet declined ${out.declined.length} approval request(s) in the Antigravity app, because nobody is watching this ${opts.allow_edits ? '' : 'read-only '}task:]\n${out.declined.slice(-10).map((d) => `  ${d}`).join('\n')}`
     : '';
   const extra = note ? `\n\n[duet: ${note}.]` : '';
+  if (watch.stopped) {
+    h.updateTask(taskId, { status: 'failed', result: ((out.response || '').trim() + blocked + changes).trim() || null, error: stoppedError('Antigravity', watch.stopped), meta: { steps: out.steps, usage: out.usage, stopped: watch.stopped.reason } });
+    return;
+  }
   if (out.response) {
     const check = await checkTask(task, workspace);
-    h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes + check.text, meta: { steps: out.steps, usage: out.usage, ...(check.meta ? { check: check.meta } : {}) } });
+    h.updateTask(taskId, { status: 'done', result: out.response.trim() + questionNote(out.response) + blocked + extra + changes + check.text, meta: { steps: out.steps, usage: out.usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     // A model whose quota ran out mid-task: say so, with what the user can do.
     let quotaNote = null;
@@ -212,13 +226,16 @@ async function runAgyCliTask(task) {
   let steps = 0;
   let haveId = Boolean(task.external_id);
   const tracker = beginChanges(task);
+  let childPid = null;
+  const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
 
   const { code, stderr, spawnError } = await runJsonl(agyBin(), buildAgyArgs(task), {
     cwd: workDir(task),
     env: delegatedEnv(),
     eventsFile: path.join(dir, 'events.jsonl'),
-    onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, backend: 'cli', mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }),
+    onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, backend: 'cli', mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }); },
     onEvent: (ev) => {
+      watch.touch();
       const body = payload(ev);
       const id = ev.conversation_id || body.conversation_id;
       if (id && !haveId) { haveId = true; h.updateTask(taskId, { external_id: id }); }
@@ -233,6 +250,7 @@ async function runAgyCliTask(task) {
     },
   });
 
+  watch.done();
   if (h.getTask(taskId).status === 'cancelled') return;
   // Headless mode soft-denies actions its policy does not allow and notes them on stderr.
   const notices = stderr.split('\n').filter((l) => /denied|not allowed|permission/i.test(l)).slice(-10).join('\n');
@@ -240,11 +258,15 @@ async function runAgyCliTask(task) {
   const ok = code === 0 && !spawnError && (!final || final.status === 'SUCCESS');
   const changes = finishChanges(task, tracker);
   const usage = final?.usage ? fromAntigravity(final.usage) : null;
+  if (watch.stopped) {
+    h.updateTask(taskId, { status: 'failed', result: ((response || '') + changes).trim() || null, error: stoppedError('Antigravity', watch.stopped), meta: { steps, exit_code: code, usage, stopped: watch.stopped.reason } });
+    return;
+  }
   if (ok) {
     const check = await checkTask(task, workDir(task));
     h.updateTask(taskId, {
       status: 'done',
-      result: (response || '(Antigravity finished without a final message.)') + (notices ? `\n\n[Antigravity blocked some actions under its ${task.options.allow_edits ? 'auto' : 'plan (read-only)'} policy:]\n${notices}` : '') + changes + check.text,
+      result: (response || '(Antigravity finished without a final message.)') + questionNote(response) + (notices ? `\n\n[Antigravity blocked some actions under its ${task.options.allow_edits ? 'auto' : 'plan (read-only)'} policy:]\n${notices}` : '') + changes + check.text,
       meta: { steps, exit_code: code, usage, ...(check.meta ? { check: check.meta } : {}) },
     });
   } else {

@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { hub } from './hub.js';
 import { claudeBin, PRETTY as NAMES } from './agents.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
 import { checkTask } from './check.js';
 import { fromClaude, saveClaudeBlocked, saveClaudeQuota, limitTracker, quotaStopPct, isLimitMessage, when } from './usage.js';
 import { getChoice } from './models.js';
@@ -20,6 +20,7 @@ function instructions(task) {
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
     'If the task lists acceptance criteria, say for each one whether it is met.',
+    ...workerRules(task),
   ].filter(Boolean).join('\n');
 }
 
@@ -63,6 +64,7 @@ export async function runClaudeTask(taskId) {
   const limits = limitTracker();
   const guard = task.from_agent !== 'user' && !task.meta.quota_override;
   let stoppedFor = null;
+  const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
   const { code, stderr, spawnError } = await runJsonl(claudeBin(), buildClaudeArgs(task, { fallback }), {
     cwd: workDir(task),
     env: delegatedEnv(),
@@ -70,9 +72,11 @@ export async function runClaudeTask(taskId) {
     eventsFile: path.join(dir, 'events.jsonl'),
     onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, backend: 'claude-code', model: task.options.model || 'default', bin: claudeBin() } }); },
     onEvent: (ev) => {
+      watch.touch();
       if (ev.session_id && !h.getTask(taskId).external_id) h.updateTask(taskId, { external_id: ev.session_id });
       if (ev.type === 'assistant') {
         steps += 1;
+        for (const c of ev.message?.content || []) if (c.type === 'tool_use') watch.command(`${c.name} ${JSON.stringify(c.input)}`);
         const texts = (ev.message?.content || []).filter((c) => c.type === 'text' && c.text).map((c) => c.text);
         if (texts.length) lastText = texts.join('\n');
         if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } });
@@ -91,6 +95,7 @@ export async function runClaudeTask(taskId) {
     },
   });
 
+  watch.done();
   if (h.getTask(taskId).status === 'cancelled') return;
   const answer = (typeof result?.result === 'string' ? result.result : lastText).trim();
   const usage = result?.usage ? fromClaude(result.usage) : null;
@@ -104,6 +109,10 @@ export async function runClaudeTask(taskId) {
     ...(limitUse.length ? { limit_used: limitUse } : {}),
   };
   const changes = finishChanges(task, tracker);
+  if (watch.stopped && !stoppedFor) {
+    h.updateTask(taskId, { status: 'failed', result: ((lastText || '') + changes).trim() || null, error: stoppedError('Claude', watch.stopped), meta: { ...meta, stopped: watch.stopped.reason } });
+    return;
+  }
   if (stoppedFor) {
     h.updateTask(taskId, {
       status: 'failed',
@@ -119,7 +128,7 @@ export async function runClaudeTask(taskId) {
   const ok = code === 0 && !spawnError && result && !result.is_error;
   if (ok) {
     const check = await checkTask(task, workDir(task));
-    h.updateTask(taskId, { status: 'done', result: (answer || '(Claude finished without a final message.)') + changes + check.text, meta: { ...meta, ...(check.meta ? { check: check.meta } : {}) } });
+    h.updateTask(taskId, { status: 'done', result: (answer || '(Claude finished without a final message.)') + questionNote(answer) + changes + check.text, meta: { ...meta, ...(check.meta ? { check: check.meta } : {}) } });
     return;
   }
   const message = [result?.is_error ? answer || result.subtype : '', spawnError ? `Could not start claude (${claudeBin()}): ${spawnError}` : '', stderr.trim()].filter(Boolean).join('\n');

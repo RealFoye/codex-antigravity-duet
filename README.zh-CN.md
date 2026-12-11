@@ -145,8 +145,8 @@ node bin/duet.js update           # 更新：git pull、必要时 npm ci、insta
 
 | 工具 | 作用 |
 | --- | --- |
-| `ask_codex` / `ask_antigravity` / `ask_claude`（装了哪几个就有哪几个） | 把任务交给另一个 agent，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令 |
-| `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
+| `ask_codex` / `ask_antigravity` / `ask_claude`（装了哪几个就有哪几个） | 把任务交给另一个 agent，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令；`allowed_paths` 限定能改哪些文件；`timeout_minutes` 改 60 分钟的时限 |
+| `task_wait` | 等结果（每次最多 10 分钟）。更好的办法：在后台运行任务返回里的 `await` 命令，等待期间不花 token |
 | `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论，会再跑一遍同样的 `check`；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
 | `codex_models` / `antigravity_models` / `claude_models` | 列出那个 agent 能用的模型和思考等级，以及当前选择（`claude_models` 同时列出 Claude Code 和 Antigravity 里的 Claude 模型） |
 | `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认），还可以设一个额度用完时换用的备用模型（`fallback`） |
@@ -212,12 +212,20 @@ Antigravity 审查 diff
 - Antigravity 按模型报告额度（`duet status`，以及 `duet models --for antigravity` 里每个模型后面）。选的模型额度用完了，duet 换用你设的备用模型，没设就先问你。
 - 停下以后，agent 可以问你要不要等额度恢复后自动继续（`resume_after_reset`）：任务在后台等，到时间自己开始。`duet cancel <编号>` 可以取消等待。
 
+### 等待、限时和改动范围
+
+- **在后台等就不花 token**。每调一次 `task_wait` 就是一次模型调用，整段对话要重新发一遍。所以任务还没做完时，返回里会附上一条命令 `node …/bin/duet.js await <任务编号>`：agent 用它的终端工具在后台运行这条命令（Antigravity 和 Claude Code 都会在后台命令结束时通知 agent），等待期间不调用模型。`await` 每分钟打一行“还在跑”，结束时打出结果。不能在后台跑命令时，才用 `task_wait` 加长等待时间兜底（Codex 每次最多等 10 分钟）。
+- **每个任务都有限制**。任务跑满 60 分钟（单个任务用 `timeout_minutes` 改，全局用 `DUET_TASK_TIMEOUT_MIN`）、连续 20 分钟没有任何动静（`DUET_IDLE_TIMEOUT_MIN`）、或者同一条命令跑了 8 次（`DUET_REPEAT_LIMIT`，通常说明在原地打转），都会自动停下。已经做的部分保留，`task_followup` 可以在同一个会话里接着做。
+- **不准半途停下来问**。干活的一方会被告知：干活期间没人能回答它的问题，自己做合理的决定、做完，并在报告里说明。如果回答还是以提问结尾，结果里会标出来，派活的一方可以去问用户或者直接回复。
+- **改动范围**。`allowed_paths`（比如 `["src/editor", "test/*.test.ts"]`）告诉对方只能改哪些文件，结果里会列出越界改动的文件。这是事后检查，不是锁；要硬性隔离，用 `isolate: true` 再审查 diff。
+
 ## 命令行
 
 ```text
 duet delegate --to codex|antigravity|claude [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] [--check 命令] "任务"
 duet tasks                     最近的任务
 duet task <id> [--wait 秒]     查看 / 等待一个任务
+duet await <id> [--timeout 秒] 等任务结束再打出结果（给 agent 在后台运行）
 duet followup <id> [--allow-edits] "追加内容"
 duet apply <id>                把隔离任务的改动合进项目
 duet discard <id>              丢弃隔离任务的改动
