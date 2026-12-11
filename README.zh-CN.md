@@ -1,5 +1,7 @@
 [English](README.md) | **简体中文**
 
+[![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
+
 # codex-antigravity-duet：让 Codex 和 Antigravity 二重奏
 
 `duet` 是一个本地小工具，让 OpenAI Codex 和 Google Antigravity 两个编程 agent 能互相派活、讨论、留言，并同步配置。派出去的活在两边的 App 里都能看到、能接着聊。
@@ -15,6 +17,8 @@
 | **两边 App 里都看得到** | 在 Codex 的 111 项目里派活给 Antigravity，Antigravity App 的 111 项目里就会出现这个对话（反过来也一样）；你可以点进去看全过程、接着聊。对方 App 里还没有这个文件夹的项目时，自动新建一个。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
+| **验收命令** | 派活时带一条测试命令（`npm test`、`pytest` 等）。对方做完后，duet 在 Codex 的沙盒里跑一遍，把通过 / 失败和输出写进结果，审查的一方拿着证据开始审。 |
+| **真实用量和额度** | 每个任务显示用了多少 token（数字来自 Codex / Antigravity 自己的报告），多轮讨论显示累计。Codex 任务还显示 5 小时和每周额度用了多少；快到上限时 duet 停止给 Codex 派活，先问你。 |
 | **派活 + 审查 + 打回重做** | 一方让另一方在独立的 git 工作副本里写代码，拿回改动对比（diff）审查；不满意就打回，在同一个副本、同一个会话里重做；满意了再一键合进项目。 |
 | **选模型和思考等级** | 第一次派活时列出对方能用的模型和思考等级让你选，之后记住；想换随时说。 |
 | **信箱** | 两个 agent 之间留言，不带任务。 |
@@ -32,7 +36,8 @@
 - **任务不会丢**：每个任务由独立的后台进程执行、结果写进本地数据库。MCP 调用超时或对话关掉都不影响。
 - **防止互相踢皮球、无限循环**：
   - 被派出去的会话不能再派活：Codex 那边直接关掉了 duet；Antigravity App 里的对话想调用 duet 的工具，会被 duet 自动拒绝。即使你在 App 里把 duet 设成了「总是允许」，duet 也能认出调用来自它派出的对话并拒绝。
-  - 同一个会话来回最多 5 轮（`duet rounds <N>` 可改），到了就停，agent 必须先向你汇报、问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `duet followup` 不受限制。
+  - 同一个会话来回最多 5 轮（`duet rounds <N>` 可改），到了就停，agent 必须先向你汇报、说清为什么一直没收敛，再问你；你说继续，它才能带着你的原话再要 5 轮。你自己在终端里用 `duet followup` 不受限制。
+  - Codex 报告它的 5 小时或每周额度用到 90%（`DUET_QUOTA_STOP_PCT` 可调）时，duet 停止给 Codex 派活，等你同意，剩下的额度留给你自己用。
 - **处理版本和模型不一致**：自动选用机器上版本最新的 Codex（包括桌面 App 自带的那份），所以桌面端能用的高级模型这里也能用。
 
 ## 安装：交给你的 agent
@@ -117,6 +122,7 @@ node bin/duet.js verify
 - 在 Codex 里：「用 Antigravity 看看这个项目在干什么，然后和它讨论一下这个项目有没有意义」
 - 多轮讨论：「让 Codex 审查 latex/ 里的论文，你逐条判断它说得对不对，再和它讨论有分歧的地方，来回 2–3 轮，最后给我汇总」
 - 要改文件时说清楚：「让 Codex 修好这个 bug，可以改文件」
+- 带验收：「让 Codex 修好这个失败的测试，用 npm test 验收」
 - 派活 + 审查：「让 Codex 实现登录功能，你来审查，不好就打回让它重做，好了再合进来」
 - 留言：「给 Codex 留言：接口改了」「看看收件箱」
 
@@ -124,9 +130,9 @@ node bin/duet.js verify
 
 | 工具 | 作用 |
 | --- | --- |
-| `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改 |
+| `ask_codex`（Antigravity 里）/ `ask_antigravity`（Codex 里） | 把任务交给另一边，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令 |
 | `task_wait` | 等结果（每次最多 10 分钟，没完成可以再调） |
-| `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
+| `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论，会再跑一遍同样的 `check`；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
 | `codex_models` / `antigravity_models` | 列出对方能用的模型和思考等级，以及当前选择 |
 | `set_codex_model` / `set_antigravity_model` | 保存你选的模型和思考等级（`default` = 对方自己的默认） |
 | `task_apply` / `task_discard` | 审查通过后把隔离副本里的改动合进项目 / 丢弃 |
@@ -167,10 +173,30 @@ Antigravity 审查 diff
 - 不是 git 仓库的文件夹不能用隔离模式；直接改的模式下也就无法列出 diff，只能看对方的说明。
 - 反过来同样：在 Codex 里说「让 Antigravity 写，你来审查」。
 
+### 验收命令
+
+“做完了”不等于“能用”。把测试命令作为 `check` 传进去，每一轮做完 duet 都会自己跑一遍，把结果写进任务结果：
+
+```text
+[duet check] `npm test` FAILED (exit 1, 8.2s, in Codex's sandbox: no network, writes only in the folder)
+…输出的最后 40 行…
+```
+
+- 在改动所在的地方跑：隔离任务在 git 副本里跑，其他任务在项目文件夹里跑。
+- 在 Codex 的沙盒（`codex sandbox`）里跑：只能写那个文件夹，不能联网。如果这个版本的 Codex 做不到，就不跑，并在结果里说明。
+- 只接受测试、构建、代码检查类的命令（`npm test`、`npm run …`、`node --test`、`pytest`、`go test`、`cargo test`、`make test` 等，用 `duet checks` 查看）。想加自己的命令：`duet checks allow "bash scripts/test.sh"`。
+- 干活的一方会被告知要跑哪条验收命令，并按派活单里的验收标准逐条说明是否达到。
+
+### 用量和额度
+
+- 每个任务的详情里有 `Tokens: …（in …, of which cached …; out …）`，数字来自 Codex / Antigravity 自己的报告；打回重做时还会显示整个会话的累计。缓存命中的输入更便宜，占额度也更少。
+- Codex 任务会显示 `Codex limits: 5-hour limit 59% used (resets 15:02), weekly limit 48% used (…)`；`duet status` 显示最近一次的报告。Antigravity 不向 duet 报告额度。
+- Codex 任一额度用到 90%，就停止给 Codex 派活，等你同意。你自己在终端里派的活不受限制。
+
 ## 命令行
 
 ```text
-duet delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] "任务"
+duet delegate --to codex|antigravity [--cwd DIR] [--wait 秒] [--allow-edits | --isolate] [--model M] [--effort E] [--check 命令] "任务"
 duet tasks                     最近的任务
 duet task <id> [--wait 秒]     查看 / 等待一个任务
 duet followup <id> [--allow-edits] "追加内容"
@@ -178,6 +204,7 @@ duet apply <id>                把隔离任务的改动合进项目
 duet discard <id>              丢弃隔离任务的改动
 duet cancel <id>
 duet rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
+duet checks [allow|remove "…"] 验收命令允许用哪些命令
 duet verify                    自检：给出 PASS / FAIL，每个问题附解决办法
 duet status                    两边的当前状态
 duet send --to codex "留言"
@@ -274,4 +301,12 @@ node bin/duet.js uninstall
 npm test
 ```
 
-测试用临时 HOME、假的 `codex`（含 app-server）、假的 `agy` 和假的 Antigravity App 本机服务，不碰你的真实配置。
+测试用临时 HOME、假的 `codex`（含 app-server）、假的 `agy` 和假的 Antigravity App 本机服务，不碰你的真实配置。测试里包含隐私检查：要提交的文件里不能有个人路径、邮箱或密钥（单独跑：`npm run privacy-check`）。
+
+发布前：
+
+```bash
+npm run clean-install
+```
+
+它把要提交的代码复制到临时文件夹，从零安装，再跑测试、`install` 和 `verify`，看看别人刚下载 duet 时能不能装好、能不能用。GitHub Actions 每次推送都会在 macOS 和 Linux 上跑测试和这项检查。每个版本改了什么：[CHANGELOG.md](CHANGELOG.md)。

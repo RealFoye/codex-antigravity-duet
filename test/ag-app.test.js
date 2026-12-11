@@ -88,6 +88,7 @@ test('a read-only task runs in the app, in a new project named after the folder,
   assert.equal(projects[0].projectResources.resources[0].folderUri, pathToFileURL(fs.realpathSync(REPO)).href);
   assert.match(d.result, new RegExp(`project=${projects[0].id}`));
   assert.match(tasks.describe(d), /Shown in: the Antigravity app, project "proj111"/);
+  assert.match(tasks.describe(d), /Tokens: 170 \(in 150, of which cached 50; out 20\)/, 'usage as the app reports it');
 });
 
 test('a read-only task that still edits a file is flagged, with the diff and an undo command', async () => {

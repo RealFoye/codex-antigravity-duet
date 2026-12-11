@@ -10,6 +10,7 @@ import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
 import { describeChoice } from './models.js';
 import { findApp } from './ag-app.js';
 import { maxRounds } from './tasks.js';
+import { describeCodexQuota, quotaStopPct } from './usage.js';
 
 const execFileP = promisify(execFile);
 
@@ -44,6 +45,7 @@ export async function statusReport({ me } = {}) {
     `  ${mark(cx.version)}CLI: ${cx.version ? `${cx.version} (${cx.bin})` : cx.error}`,
     `  ${mark(cx.bridgeInstalled)}duet MCP server in ${paths.codexConfig}${cx.configError ? ` (${cx.configError})` : ''}`,
     `     Model for tasks: ${describeChoice('codex')}`,
+    `     Usage limits: ${describeCodexQuota() || 'not reported yet (Codex reports them while it works on a task)'}; duet stops handing work to Codex at ${quotaStopPct()}%`,
     'Antigravity',
     `  ${mark(ag.app)}App: ${ag.app ? `running${ag.app.version ? ` (${ag.app.version})` : ''}; tasks for Antigravity run in the app, in the project of their folder` : 'not running; tasks for Antigravity use the agy CLI and do not show up in the app'}`,
     `  ${mark(ag.cliVersion)}CLI (agy): ${ag.cliVersion ? `${ag.cliVersion} (${agyBin()})` : ag.cliInstalled ? `found at ${agyBin()} but did not run` : `not installed. Install: ${AGY_INSTALL} — then run \`agy\` once to sign in`}`,

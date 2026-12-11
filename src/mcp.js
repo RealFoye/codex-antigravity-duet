@@ -5,10 +5,11 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { delegate, followUp, waitFor, cancel, refresh, describe, otherAgent, applyTask, discardTask, maxRounds, MAX_WAIT_SECONDS } from './tasks.js';
+import { quotaStopPct } from './usage.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice } from './models.js';
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const pretty = { codex: 'Codex', antigravity: 'Antigravity' };
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
@@ -18,10 +19,14 @@ function instructions(me) {
   const peer = otherAgent(me);
   return `duet connects you (${pretty[me]}) with ${pretty[peer]}, another coding agent on this machine.
 - ${askTool(peer)}: whenever the user mentions ${pretty[peer]} ("let ${pretty[peer]} ...", "ask ${pretty[peer]}", "让 ${pretty[peer]}…", "交给 ${pretty[peer]}"), hand it the task with this tool. It works in the background in the folder you give, read-only unless you pass allow_edits. Returns a task_id at once; then call task_wait for the result. Do not drive ${pretty[peer]}'s CLI or app yourself.
+- Write the prompt as a brief (${pretty[peer]} cannot see your conversation): the user's request in their own words; the goal; what not to touch; how it will be checked (acceptance criteria); and facts you have confirmed (no guesses). One main goal per task.
+- check: when there is a command that shows whether the work is right (npm test, pytest, cargo test, go test …), pass it as check. duet runs it after ${pretty[peer]} finishes, in Codex's sandbox, and adds PASSED/FAILED and the output to the result, so you review with evidence, not just ${pretty[peer]}'s word.
 - task_followup: continue the same ${pretty[peer]} session (it keeps its context), e.g. to discuss or challenge its answer over several rounds.
 - Models: the first time, ${askTool(peer)} does not start; it lists ${pretty[peer]}'s models and thinking levels. Show them to the user, let the user choose, save the choice with ${setModelTool(peer)}, then call ${askTool(peer)} again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call ${setModelTool(peer)}; ${modelsTool(peer)} shows the options.
 - Review loops ("let ${pretty[peer]} write it, you review"): call ${askTool(peer)} with isolate: true. ${pretty[peer]} works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.
-- Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.
+- Round limit: one conversation with ${pretty[peer]} (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.${peer === 'codex' ? `
+- Codex limits: results show the tokens each task used and how much of Codex's limits is used. When a limit is ${quotaStopPct()}% used, duet stops handing work to Codex; tell the user and go on only with their words as user_approval.` : `
+- Results show the tokens each task used.`}
 - task_wait / task_list / task_cancel: follow tasks you handed over.
 - send_message / read_inbox: short notes between the two agents, no task attached.
 If your prompt starts with "[duet task <id>]", the task was handed to you: just do it; your final answer goes back automatically.`;
@@ -54,6 +59,11 @@ function afterWait(task, waited) {
   return text(`${body}\n\nStill ${task.status}${waited ? ` after ${waited}s` : ''}. Call task_wait with task_id="${task.id}" again to keep waiting.`);
 }
 
+const checkArg = (peer) => z.string().optional()
+  .describe(`A command that shows whether the work is right, e.g. "npm test" or "pytest -q". duet runs it after ${pretty[peer]} finishes, in Codex's sandbox (no network, writes only in the folder), and adds PASSED/FAILED and its output to the result. Test, build and lint commands only.`);
+const approvalArg = z.string().optional()
+  .describe('Only after duet stopped (round limit, or Codex near its usage limit), you told the user, and the user said to go on: the user\'s own words. Never fill this in without asking the user.');
+
 const allowEdits = (peer) => z.boolean().optional()
   .describe(`Let ${pretty[peer]} change files in cwd. Default false (read-only). Only set true when the user asked for changes.`);
 
@@ -67,10 +77,12 @@ export function buildServer(me) {
     title: `Ask ${pretty[peer]} to do something`,
     description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session. The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`,
     inputSchema: {
-      prompt: z.string().describe(`Full instructions for ${pretty[peer]}. It cannot see your conversation, so include the context it needs.`),
+      prompt: z.string().describe(`A brief for ${pretty[peer]}, which cannot see your conversation: the user's request in their own words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).`),
       cwd: z.string().optional().describe(`Absolute path of the project folder to work in. Strongly recommended: the session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
       allow_edits: allowEdits(peer),
       isolate: z.boolean().optional().describe(`Work in a separate git worktree of cwd (implies allow_edits): the project is not touched until you review the diff and call task_apply. Use for "${pretty[peer]} writes, you review" loops. cwd must be inside a git repository with at least one commit.`),
+      check: checkArg(peer),
+      user_approval: approvalArg,
       title: z.string().optional().describe('Short title for the task list.'),
       model: z.string().optional().describe(`Only for a one-off override; normally omit it and the user's chosen ${pretty[peer]} model is used (see ${modelsTool(peer)}).`),
       effort: z.string().optional().describe(`One-off thinking level override; normally omit it.`),
@@ -89,7 +101,7 @@ export function buildServer(me) {
       }
       setChoice(peer, { model: a.model, effort: a.effort }); // the first explicit choice becomes the default
     }
-    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model, effort: a.effort });
+    const task = await delegate({ from: me, to: peer, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));
@@ -113,14 +125,15 @@ export function buildServer(me) {
     inputSchema: {
       task_id: z.string().describe('The earlier task to continue.'),
       prompt: z.string(),
-      user_approval: z.string().optional().describe('Only after duet stopped this conversation at its round limit, you told the user, and the user said to keep going: the user\'s own words. Never fill this in without asking the user.'),
+      check: z.string().optional().describe('Acceptance check command for this round; by default the earlier task\'s check runs again. "" drops it.'),
+      user_approval: approvalArg,
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
       model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
       effort: z.string().optional().describe('One-off thinking level override.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
   }, safe(async (a, extra) => {
-    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, user_approval: a.user_approval });
+    const task = await followUp({ from: me, taskId: a.task_id, prompt: a.prompt, allow_edits: a.allow_edits, model: a.model, effort: a.effort, check: a.check, user_approval: a.user_approval });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));

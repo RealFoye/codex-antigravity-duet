@@ -6,6 +6,8 @@ import { agyInstalled, notInstalledMessage } from './agy.js';
 import { findApp, conversationCallingDuet } from './ag-app.js';
 import { getChoice, validate } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
+import { parseCheck } from './check.js';
+import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct } from './usage.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
@@ -51,7 +53,8 @@ function roundLimitReached(prev, round, limit) {
   return [
     `Stopped by duet: this conversation with ${peer} has had ${round} rounds, which is the limit (${limit}). duet stops here so the two agents cannot keep going back and forth and use up tokens.`,
     `Do not continue it another way (no new ask_${prev.to_agent} task for the same work).`,
-    `Now tell the user where things stand: what ${peer} did, what you agree on, what is still open${wt ? `, and that its changes are still unapplied in a worktree (task_apply or task_discard ${prev.id})` : ''}. Then ask the user whether to keep going.`,
+    `Now tell the user where things stand: what ${peer} did, what you agree on, what is still open${wt ? `, and that its changes are still unapplied in a worktree (task_apply or task_discard ${prev.id})` : ''}.`,
+    'Also say plainly why it has not converged: what keeps going wrong, and whether the task, the acceptance criteria or the approach should change. Then ask the user whether to keep going.',
     `Only if the user says to keep going, call task_followup again with user_approval set to the user's own words; that allows ${maxRounds()} more rounds.`,
   ].join('\n');
 }
@@ -63,9 +66,17 @@ function titleFrom(prompt) {
   return first.length > 80 ? first.slice(0, 77) + '...' : first;
 }
 
+function quotaReached(stop) {
+  return [
+    `Stopped by duet: Codex reports its ${stop.name} limit is ${stop.usedPercent}% used${stop.resetsAt ? ` (it resets ${stop.resetsAt})` : ''}, and duet stops handing work to Codex at ${quotaStopPct()}% so the rest stays for the user.`,
+    'Tell the user, and ask whether to hand this to Codex anyway or wait until the limit resets (or do it yourself).',
+    'Only if the user says to go ahead, call the tool again with user_approval set to the user\'s own words.',
+  ].join('\n');
+}
+
 /**
  * Create a task for `to` and start it in the background.
- * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, session_id, backend, parent_id, worktree }
+ * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, check, user_approval, session_id, backend, parent_id, worktree }
  * isolate: work in a fresh git worktree of cwd, so nothing reaches the project until task_apply.
  */
 export async function delegate(opts) {
@@ -83,6 +94,11 @@ export async function delegate(opts) {
   const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
   validate(to, { model, effort });
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
+  const check = opts.check?.trim() || null;
+  if (check) parseCheck(check); // refuse a check that would not run, now rather than after the work
+  // Codex reports how much of the account's limits is used; stop before they run out.
+  const quotaStop = to === 'codex' && opts.from !== 'user' ? codexQuotaStop() : null;
+  if (quotaStop && !opts.user_approval?.trim()) throw new Error(quotaReached(quotaStop));
   if (h.countOpen(to) >= MAX_OPEN_PER_AGENT) {
     throw new Error(`${to} already has ${MAX_OPEN_PER_AGENT} open duet tasks. Wait for one to finish (task_list) or cancel one.`);
   }
@@ -105,6 +121,7 @@ export async function delegate(opts) {
       ...(isolated ? { isolate: true } : {}),
       ...(model ? { model } : {}),
       ...(effort ? { effort } : {}),
+      ...(check ? { check } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
       ...(opts.backend ? { backend: opts.backend } : {}),
     },
@@ -118,6 +135,7 @@ export async function delegate(opts) {
     round: opts.round || 1,
     ...(opts.extra_rounds ? { extra_rounds: opts.extra_rounds } : {}),
     ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
+    ...(quotaStop ? { quota_override: { ...quotaStop, user_said: opts.user_approval.trim().slice(0, 500) } } : {}),
   } });
   if (isolated) {
     try {
@@ -136,7 +154,7 @@ export async function delegate(opts) {
  * After maxRounds() rounds an agent is stopped until the user agrees to go on; it then
  * passes the user's words as user_approval. Follow-ups the user starts (from 'user') are not limited.
  */
-export async function followUp({ from, taskId, prompt, allow_edits, model, effort, user_approval }) {
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, user_approval }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -164,6 +182,9 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     // Follow-ups use the user's current choice (so "switch to X" applies mid-discussion) unless told otherwise.
     model,
     effort,
+    // The same check as before, unless a new one is given ("" drops it).
+    check: check === undefined ? prev.options.check : check,
+    user_approval,
     session_id: open.external_id,
     // The conversation lives where it started: the app, the agy CLI, or a Codex exec/app-server thread.
     // (Antigravity tasks from before the app backend all ran with the agy CLI.)
@@ -249,6 +270,17 @@ export function whereShown(task) {
   return null;
 }
 
+/** Token usage summed over a task and the rounds before it in the same conversation. */
+function conversationUsage(task) {
+  let usage = null;
+  let rounds = 0;
+  for (let t = task; t && rounds < 1000; t = t.parent_id ? hub().getTask(t.parent_id) : null) {
+    usage = addUsage(usage, normalizeUsage(t.meta.usage));
+    rounds += 1;
+  }
+  return { usage, rounds };
+}
+
 /** Human/agent-readable view of a task. */
 export function describe(task, { full = true } = {}) {
   if (!task) return 'No such task.';
@@ -264,6 +296,17 @@ export function describe(task, { full = true } = {}) {
   const where = whereShown(task);
   if (where) lines.push(`Shown in: ${where}`);
   if (task.meta.model || task.options.model) lines.push(`Model: ${task.options.model || task.meta.model}${task.options.effort ? `, thinking ${task.options.effort}` : ''}`);
+  if (task.options.check) {
+    const c = task.meta.check;
+    lines.push(`Check: \`${task.options.check}\`${!c ? (TERMINAL.has(task.status) ? ' (not run)' : '') : !c.ran ? ` (${c.note})` : c.ok ? ' PASSED' : ' FAILED'}`);
+  }
+  if (task.meta.usage) lines.push(`Tokens: ${formatUsage(task.meta.usage)}`);
+  const chain = conversationUsage(task);
+  if (chain.rounds > 1 && chain.usage) lines.push(`Tokens in this conversation so far (${chain.rounds} rounds): ${formatUsage(chain.usage)}`);
+  if (task.to_agent === 'codex' && TERMINAL.has(task.status)) {
+    const q = describeCodexQuota();
+    if (q) lines.push(`Codex limits: ${q}`);
+  }
   if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
   const round = roundOf(task);
   const limit = roundLimitOf(task);

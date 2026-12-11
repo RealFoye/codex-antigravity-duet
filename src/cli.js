@@ -11,11 +11,12 @@ Bridge (Antigravity gets ask_codex, Codex gets ask_antigravity, plus task_wait, 
   duet verify                                        Self-check: start duet the way each app will, report PASS / FAIL
 
 Delegate from the terminal
-  duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "prompt"
-                                                     Read-only unless --allow-edits; --isolate works in a git worktree
+  duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "prompt"
+                                                     Read-only unless --allow-edits; --isolate works in a git worktree;
+                                                     --check runs a test command afterwards (e.g. "npm test")
   duet tasks [--limit N]                             Recent tasks
   duet task <id> [--wait SECS]                       Show (or wait for) one task
-  duet followup <id> [--wait SECS] [--allow-edits] "prompt"   Continue the same Codex thread / Antigravity conversation
+  duet followup <id> [--wait SECS] [--allow-edits] [--check CMD] "prompt"   Continue the same Codex thread / Antigravity conversation
   duet apply <id>                                    Bring an isolated task's changes into the project
   duet discard <id>                                  Drop an isolated task's changes
   duet cancel <id>
@@ -26,6 +27,11 @@ Models (each side remembers the model and thinking level the user chose)
 
 Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
   duet rounds [N]                                    Show or set it (default 5)
+
+Acceptance checks (test / build / lint commands duet runs after a task, in Codex's sandbox)
+  duet checks                                        List the commands a check may use
+  duet checks allow "<command prefix>"               Allow more (e.g. "bash scripts/test.sh")
+  duet checks remove "<command prefix>"
 
 Mailbox
   duet send --to codex|antigravity "message"
@@ -158,12 +164,12 @@ export async function main(argv) {
     case 'delegate': {
       const { values, positionals } = opt({
         to: { type: 'string' }, cwd: { type: 'string' }, wait: { type: 'string' },
-        'allow-edits': { type: 'boolean' }, isolate: { type: 'boolean' }, model: { type: 'string' }, effort: { type: 'string' }, title: { type: 'string' },
+        'allow-edits': { type: 'boolean' }, isolate: { type: 'boolean' }, model: { type: 'string' }, effort: { type: 'string' }, title: { type: 'string' }, check: { type: 'string' },
       });
       const prompt = positionals.join(' ');
       if (!prompt) die('Give the task as the last argument.');
       const { delegate, waitFor, describe } = await import('./tasks.js');
-      let task = await delegate({ from: 'user', to: needAgent(values.to, '--to'), prompt, cwd: values.cwd || process.cwd(), title: values.title, allow_edits: values['allow-edits'], isolate: values.isolate, model: values.model, effort: values.effort });
+      let task = await delegate({ from: 'user', to: needAgent(values.to, '--to'), prompt, cwd: values.cwd || process.cwd(), title: values.title, allow_edits: values['allow-edits'], isolate: values.isolate, model: values.model, effort: values.effort, check: values.check });
       console.log(`Started ${task.id} (${task.status}).`);
       if (values.wait) task = await waitFor(task.id, Number(values.wait));
       show(task, describe);
@@ -171,11 +177,11 @@ export async function main(argv) {
     }
 
     case 'followup': {
-      const { values, positionals } = opt({ wait: { type: 'string' }, 'allow-edits': { type: 'boolean' } });
+      const { values, positionals } = opt({ wait: { type: 'string' }, 'allow-edits': { type: 'boolean' }, check: { type: 'string' } });
       const [id, ...words] = positionals;
       if (!id || !words.length) die('Usage: duet followup <task-id> "prompt"');
       const { followUp, waitFor, describe } = await import('./tasks.js');
-      let task = await followUp({ from: 'user', taskId: id, prompt: words.join(' '), allow_edits: values['allow-edits'] });
+      let task = await followUp({ from: 'user', taskId: id, prompt: words.join(' '), allow_edits: values['allow-edits'], check: values.check });
       console.log(`Started ${task.id} (${task.status}).`);
       if (values.wait) task = await waitFor(task.id, Number(values.wait));
       show(task, describe);
@@ -232,6 +238,25 @@ export async function main(argv) {
         console.log(`Saved. A conversation between the agents now stops after ${maxRounds()} rounds and waits for you.`);
       } else console.log(`A conversation between the agents stops after ${maxRounds()} rounds and waits for you. Change it: duet rounds <N>`);
       if (process.env.DUET_MAX_ROUNDS) console.log(`(DUET_MAX_ROUNDS=${process.env.DUET_MAX_ROUNDS} is set and wins over the saved value.)`);
+      return;
+    }
+
+    case 'checks': {
+      const { positionals } = opt({});
+      const { BUILTIN_CHECKS, setAllowedChecks } = await import('./check.js');
+      const { hub } = await import('./hub.js');
+      const extra = hub().getPref('check_allow') || [];
+      const [action, ...rest] = positionals;
+      const prefix = rest.join(' ').trim();
+      if (action === 'allow' || action === 'remove') {
+        if (!prefix) die(`Usage: duet checks ${action} "<command prefix>"`);
+        setAllowedChecks(action === 'allow' ? [...extra, prefix] : extra.filter((p) => p !== prefix));
+        console.log(action === 'allow' ? `Checks may now start with: ${prefix}` : `Removed: ${prefix}`);
+        return;
+      }
+      if (action) die('Usage: duet checks [allow|remove "<command prefix>"]');
+      console.log(`Built in: ${BUILTIN_CHECKS.join(', ')}`);
+      console.log(`Added by you: ${extra.length ? extra.join(', ') : '(none)'}`);
       return;
     }
 

@@ -1,5 +1,7 @@
 **English** | [简体中文](README.zh-CN.md)
 
+[![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
+
 # codex-antigravity-duet: Codex and Antigravity as a duet
 
 `duet` is a small local tool that lets two AI coding agents, OpenAI Codex and Google Antigravity, hand tasks to each other, discuss, leave each other notes, and share config. It is an MCP server installed on both sides. Work one agent hands to the other shows up in both apps, where you can open it and keep chatting.
@@ -15,6 +17,8 @@ Use it to call Codex from Antigravity, or Antigravity from Codex: get a second o
 | **Visible in both apps** | Hand work to Antigravity from the Codex project "111", and the conversation appears in the Antigravity app's "111" project (and the other way round). Open it to watch the whole run or keep chatting. If the other app has no project for that folder yet, one is created. |
 | **Multi-round discussion** | `task_followup` continues the same conversation; the other agent remembers what was said, so the two can argue and correct each other. |
 | **Round limit** | After 5 rounds in one conversation (configurable), duet stops and the agent must report to you and ask whether to go on; only your OK buys another 5 rounds. Two AIs cannot talk in circles until your tokens are gone. |
+| **Acceptance checks** | Hand off with a test command (`npm test`, `pytest` …). When the work is done, duet runs it in Codex's sandbox and puts PASSED / FAILED and the output in the result, so the reviewer starts from evidence. |
+| **Real usage and limits** | Every task shows the tokens it used, as Codex or Antigravity reports them, and a discussion shows its running total. Codex tasks also show how much of the 5-hour and weekly limits is used; near a limit duet stops handing work to Codex and asks you. |
 | **Delegate, review, redo** | One agent has the other write code in a separate git worktree and gets back the diff to review. Not good: send it back to redo in the same worktree and conversation. Good: one call brings it into the project. |
 | **Model and thinking level** | The first handoff lists the other side's models and thinking levels for you to choose; the choice is remembered, and you can switch any time. |
 | **Mailbox** | Short notes between the two agents, no task attached. |
@@ -32,7 +36,8 @@ Highlights:
 - **Tasks are not lost**: each task runs in its own background process and its result goes into a local database. An MCP call timing out, or the chat being closed, does not matter.
 - **No ping-pong, no endless loops**:
   - A session that was handed a task cannot hand work on: in Codex, duet is switched off for it; in the Antigravity app, duet declines that conversation's calls to its tools. Even if you set duet to "always allow" in the app, duet recognizes calls coming from a conversation it started and refuses them.
-  - One conversation goes at most 5 rounds (change it with `duet rounds <N>`), then stops: the agent must report to you and ask; if you say go on, it can ask for 5 more rounds, quoting your words. Your own `duet followup` in the terminal is never limited.
+  - One conversation goes at most 5 rounds (change it with `duet rounds <N>`), then stops: the agent must report to you, say why it has not converged, and ask; if you say go on, it can ask for 5 more rounds, quoting your words. Your own `duet followup` in the terminal is never limited.
+  - When Codex reports that its 5-hour or weekly limit is 90% used (`DUET_QUOTA_STOP_PCT` changes it), duet stops handing work to Codex until you agree, so the rest stays for you.
 - **Handles mismatched versions and models**: picks the newest Codex on the machine (including the one inside the desktop app), so models the desktop app can use work here too.
 
 ## Install: hand it to your agent
@@ -117,6 +122,7 @@ Just talk normally; you never need to say "duet":
 - In Codex: "Have Antigravity look at what this project does, then discuss with it whether the project makes sense"
 - Discussion: "Have Codex review the paper in latex/; judge each point it makes, discuss the ones you disagree on for 2–3 rounds, then give me a summary"
 - Say so when files may change: "Have Codex fix this bug; it may edit files"
+- With a check: "Have Codex fix the failing test; check it with npm test"
 - Delegate and review: "Have Codex implement login; you review it, send it back if it's not good, and merge it when it is"
 - Notes: "Leave Codex a note: the API changed", "Check the inbox"
 
@@ -124,9 +130,9 @@ Tools:
 
 | Tool | What it does |
 | --- | --- |
-| `ask_codex` (in Antigravity) / `ask_antigravity` (in Codex) | Hand a task to the other side; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree |
+| `ask_codex` (in Antigravity) / `ask_antigravity` (in Codex) | Hand a task to the other side; returns a `task_id` at once. Read-only by default; `allow_edits: true` edits the project directly, `isolate: true` works in a separate git worktree; `check` gives a test command to run afterwards |
 | `task_wait` | Wait for the result (up to 10 minutes per call; call again if it is not done) |
-| `task_followup` | Continue the same Codex thread / Antigravity conversation, for multi-round discussion. Past the round limit it needs `user_approval` (your words agreeing to go on) |
+| `task_followup` | Continue the same Codex thread / Antigravity conversation, for multi-round discussion; it runs the same `check` again. Past the round limit it needs `user_approval` (your words agreeing to go on) |
 | `codex_models` / `antigravity_models` | List the other side's models and thinking levels, and the current choice |
 | `set_codex_model` / `set_antigravity_model` | Save the model and thinking level you chose (`default` = the other side's own default) |
 | `task_apply` / `task_discard` | After review, bring an isolated worktree's changes into the project / drop them |
@@ -167,10 +173,30 @@ Antigravity reviews the diff
 - Folders that are not git repositories cannot use isolate mode, and in direct-edit mode there is no diff to show, only the other agent's account.
 - It works the other way round too: in Codex, say "have Antigravity write it, you review".
 
+### Acceptance checks
+
+"Finished" is not the same as "works". Pass a test command as `check`, and after every round duet runs it itself and adds the outcome to the result:
+
+```text
+[duet check] `npm test` FAILED (exit 1, 8.2s, in Codex's sandbox: no network, writes only in the folder)
+…the last 40 lines of output…
+```
+
+- It runs where the work is: in the worktree for isolated tasks, otherwise in the project folder.
+- It runs in Codex's sandbox (`codex sandbox`): it can write only inside that folder and has no network. If this Codex cannot do that, the check is skipped and the result says so.
+- Only test, build and lint commands are accepted (`npm test`, `npm run …`, `node --test`, `pytest`, `go test`, `cargo test`, `make test` … see `duet checks`). Add your own with `duet checks allow "bash scripts/test.sh"`.
+- The agent that does the work is told which check will run, and reports against each acceptance criterion in the brief.
+
+### Usage and limits
+
+- Each task's details show `Tokens: … (in …, of which cached …; out …)`, as Codex or Antigravity reports them; follow-ups also show the total for the whole conversation. Cached input is cheaper and counts less toward limits.
+- Codex tasks show `Codex limits: 5-hour limit 59% used (resets 15:02), weekly limit 48% used (…)`; `duet status` shows the last report. Antigravity does not report its limits to duet.
+- At 90% of a Codex limit, handing work to Codex stops until you agree. Handoffs you start yourself from the terminal are never stopped.
+
 ## Command line
 
 ```text
-duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] "task"
+duet delegate --to codex|antigravity [--cwd DIR] [--wait SECS] [--allow-edits | --isolate] [--model M] [--effort E] [--check CMD] "task"
 duet tasks                     Recent tasks
 duet task <id> [--wait SECS]   Show / wait for one task
 duet followup <id> [--allow-edits] "more"
@@ -178,6 +204,7 @@ duet apply <id>                Bring an isolated task's changes into the project
 duet discard <id>              Drop an isolated task's changes
 duet cancel <id>
 duet rounds [N]                Show / set the rounds per conversation (default 5)
+duet checks [allow|remove "…"] Commands a check may use
 duet verify                    Self-check: PASS / FAIL, with a fix for each problem
 duet status                    Both sides' current state
 duet send --to codex "note"
@@ -277,4 +304,12 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 npm test
 ```
 
-Tests use a temporary HOME, a fake `codex` (with app-server), a fake `agy` and a fake Antigravity app server; your real config is never touched.
+Tests use a temporary HOME, a fake `codex` (with app-server), a fake `agy` and a fake Antigravity app server; your real config is never touched. They include a privacy check: nothing that would be committed may contain personal paths, email addresses or secrets (`npm run privacy-check` runs it alone).
+
+Before a release:
+
+```bash
+npm run clean-install
+```
+
+It copies what would be committed into a temporary folder, installs it from scratch, and runs the tests, `install` and `verify` there, so it shows what someone who just downloaded duet would get. GitHub Actions runs the tests and this check on macOS and Linux for every push. Changes per version: [CHANGELOG.md](CHANGELOG.md).

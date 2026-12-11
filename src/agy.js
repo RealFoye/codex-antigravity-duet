@@ -12,6 +12,8 @@ import { promisify } from 'node:util';
 import { which, paths } from './paths.js';
 import { hub } from './hub.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { fromAntigravity } from './usage.js';
+import { checkTask } from './check.js';
 import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp } from './ag-app.js';
 import { isReadOnlyCommand } from './readonly-cmd.js';
 
@@ -60,7 +62,9 @@ function frame(task, { app = false } = {}) {
     '---',
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
-  ].join('\n');
+    'If the task lists acceptance criteria, say for each one whether it is met.',
+    task.options.check ? `When you finish, duet runs \`${task.options.check}\` to check the work; make sure it passes.` : '',
+  ].filter((l, i, a) => l !== '' || a[i - 1] !== '').join('\n').trim();
 }
 
 /** Build the agy argv for a task. Exported for tests. */
@@ -178,15 +182,16 @@ async function runAgyAppTask(task, app) {
     : '';
   const extra = note ? `\n\n[duet: ${note}.]` : '';
   if (out.response) {
-    h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes, meta: { steps: out.steps } });
+    const check = await checkTask(task, workspace);
+    h.updateTask(taskId, { status: 'done', result: out.response.trim() + blocked + extra + changes + check.text, meta: { steps: out.steps, usage: out.usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     h.updateTask(taskId, {
       status: 'failed',
       result: (blocked + changes).trim() || null,
+      meta: { steps: out.steps, usage: out.usage },
       error: out.error || (/USER_CANCEL/.test(out.ended || '')
         ? 'The conversation was stopped in the Antigravity app (someone pressed stop there) before it answered. Its work so far is in the app; send a task_followup to let it carry on.'
         : 'The Antigravity app finished without an answer. Open the conversation in the app to see what happened.'),
-      meta: { steps: out.steps },
     });
   }
 }
@@ -228,11 +233,13 @@ async function runAgyCliTask(task) {
   const response = (final?.response ?? streamed).trim();
   const ok = code === 0 && !spawnError && (!final || final.status === 'SUCCESS');
   const changes = finishChanges(task, tracker);
+  const usage = final?.usage ? fromAntigravity(final.usage) : null;
   if (ok) {
+    const check = await checkTask(task, workDir(task));
     h.updateTask(taskId, {
       status: 'done',
-      result: (response || '(Antigravity finished without a final message.)') + (notices ? `\n\n[Antigravity blocked some actions under its ${task.options.allow_edits ? 'auto' : 'plan (read-only)'} policy:]\n${notices}` : '') + changes,
-      meta: { steps, exit_code: code, usage: final?.usage },
+      result: (response || '(Antigravity finished without a final message.)') + (notices ? `\n\n[Antigravity blocked some actions under its ${task.options.allow_edits ? 'auto' : 'plan (read-only)'} policy:]\n${notices}` : '') + changes + check.text,
+      meta: { steps, exit_code: code, usage, ...(check.meta ? { check: check.meta } : {}) },
     });
   } else {
     const err = spawnError ? `Could not start agy (${agyBin()}): ${spawnError}` : final?.error || (final?.status && `agy finished with status ${final.status}`);
@@ -241,7 +248,7 @@ async function runAgyCliTask(task) {
       status: 'failed',
       result: (response || '') + changes || null,
       error: ([err, stderr.trim() && `stderr:\n${tail(stderr)}`].filter(Boolean).join('\n\n') || `agy exited with code ${code}`) + authHint,
-      meta: { steps, exit_code: code },
+      meta: { steps, exit_code: code, usage },
     });
   }
 }

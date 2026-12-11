@@ -45,7 +45,8 @@ function finish(c) {
       `ran=[${cmds.ran.join(', ')}] denied=[${cmds.denied.join(', ')}] workspace=${c.workspace} messages=${c.messages}`,
       `PROMPT<<${text}>>`,
     ].join('\n');
-    c.steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response } });
+    // The app reports usage on each model step, as strings; input there excludes cache reads.
+    c.steps.push({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', plannerResponse: { response }, metadata: { modelUsage: { inputTokens: '100', cacheReadTokens: '50', outputTokens: '20' } } });
   }
   c.status = 'CASCADE_RUN_STATUS_IDLE';
   c.pending = null;

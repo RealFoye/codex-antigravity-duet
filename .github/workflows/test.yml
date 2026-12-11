@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Git identity for the tests' throwaway repositories
+        run: |
+          git config --global user.name "duet ci"
+          git config --global user.email "ci@example.com"
+      - run: npm ci
+      - name: Tests (includes the privacy check)
+        run: npm test
+      - name: Clean install of this commit
+        run: node scripts/verify-clean-install.mjs --head

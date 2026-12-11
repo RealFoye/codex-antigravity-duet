@@ -1,6 +1,6 @@
 {
   "name": "codex-antigravity-duet",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Codex and Antigravity working as a duet: hand tasks back and forth, review each other's work, see every conversation in both apps, and sync config. Unofficial; not affiliated with OpenAI or Google.",
   "type": "module",
   "bin": {
@@ -10,7 +10,9 @@
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.js"
+    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.js",
+    "privacy-check": "node scripts/privacy-audit.mjs",
+    "clean-install": "node scripts/verify-clean-install.mjs"
   },
   "license": "MIT",
   "private": true,

@@ -247,7 +247,7 @@ test('a back-and-forth stops at the round limit until the user agrees to go on',
     assert.match(tasks.describe(t), /That was the last round allowed \(3\)\. Do not send another task_followup now/);
 
     await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4' }),
-      /Stopped by duet: this conversation with Codex has had 3 rounds[\s\S]*Do not continue it another way[\s\S]*user_approval/);
+      /Stopped by duet: this conversation with Codex has had 3 rounds[\s\S]*Do not continue it another way[\s\S]*why it has not converged[\s\S]*user_approval/);
     await assert.rejects(tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '  ' }), /Stopped by duet/);
 
     const more = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Redo 4', user_approval: '继续，再改两轮' })).id, 20);
@@ -370,6 +370,9 @@ test('MCP: each side gets ask_<other>, read-only by default, plus the mailbox', 
     const fuTool = (await cx.listTools()).tools.find((t) => t.name === 'task_followup');
     assert.ok(fuTool.inputSchema.properties.user_approval, 'task_followup can carry the user\'s OK to go past the round limit');
     assert.match(fuTool.description, /may have 5 rounds/);
+    const askTool = (await cx.listTools()).tools.find((t) => t.name === 'ask_antigravity');
+    assert.ok(askTool.inputSchema.properties.check && askTool.inputSchema.properties.user_approval, 'ask_* takes a check and the user\'s OK');
+    assert.ok(fuTool.inputSchema.properties.check);
     const fu = await cx.callTool({ name: 'task_followup', arguments: { task_id: id, prompt: 'I disagree: why?', wait_seconds: 20 } });
     assert.match(textOf(fu), /resumed=true/);
     assert.match(textOf(fu), new RegExp(`Follows up: ${id}`));

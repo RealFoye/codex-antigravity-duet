@@ -15,6 +15,9 @@ finish with `node bin/duet.js verify`.
   - `src/codex.js`, `src/codex-appserver.js`: running a task in Codex through `codex app-server`.
   - `src/agy.js`, `src/ag-app.js`: running a task in the Antigravity app (or the `agy` CLI).
   - `src/setup.js`, `src/codex-config.js`, `src/legacy.js`: install / uninstall, and moving over from cxag.
+  - `src/check.js`: acceptance checks run in Codex's sandbox. `src/usage.js`: token usage and Codex's limits.
   - `src/sync.js`: config sync. `src/verify.js`: `duet verify`.
-- When behavior changes, update both `README.md` (English) and `README.zh-CN.md` (Chinese), and
-  `docs/AGENT_START.md` if installing changes.
+  - `scripts/privacy-audit.mjs`: the privacy check (part of `npm test`). `scripts/verify-clean-install.mjs`: `npm run clean-install`.
+- When behavior changes, update both `README.md` (English) and `README.zh-CN.md` (Chinese), add it to
+  `CHANGELOG.md`, and update `docs/AGENT_START.md` if installing changes.
+- Before pushing: `npm test` (it includes the privacy check) and `npm run clean-install`.

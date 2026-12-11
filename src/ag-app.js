@@ -15,6 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { paths, ensureDir } from './paths.js';
+import { fromAntigravity, addUsage } from './usage.js';
 
 const SERVICE = 'exa.language_server_pb.LanguageServerService';
 const SKIP_PROJECTS = new Set(['default-cli-project', 'outside-of-project']);
@@ -247,7 +248,7 @@ export function outcomeOf(steps) {
  * approval requests: approve(command) decides for commands (default: decline all),
  * everything else is declined. Calls hooks.onStarted({cascadeId, project}) as soon as
  * the conversation exists and hooks.onProgress(steps) now and then.
- * Returns {cascadeId, project, response, error, ended, declined, approved, steps};
+ * Returns {cascadeId, project, response, error, ended, usage, declined, approved, steps};
  * `ended` is why the run stopped, when there is no answer.
  */
 export async function runInApp(app, { cascadeId, folder, workspace, text, title, allowEdits, model, approve = () => false, hooks = {} }) {
@@ -338,7 +339,9 @@ export async function runInApp(app, { cascadeId, folder, workspace, text, title,
   if (!response) {
     try { ended = (await rpc(app, 'GetCascadeTrajectory', { cascadeId }, { timeoutMs: 10000 })).trajectory?.executorMetadatas?.at(-1)?.terminationReason || null; } catch { /* unknown */ }
   }
-  return { cascadeId, project, response, error, ended, declined, approved, steps: steps.length };
+  // Tokens used by this run, as the app reports them on each model step.
+  const usage = steps.reduce((sum, st) => addUsage(sum, st?.metadata?.modelUsage ? fromAntigravity(st.metadata.modelUsage) : null), null);
+  return { cascadeId, project, response, error, ended, usage, declined, approved, steps: steps.length };
 }
 
 export async function cancelInApp(app, cascadeId) {

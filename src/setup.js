@@ -54,6 +54,12 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   "let Codex…"), use the \`ask_codex\` tool with the project folder as \`cwd\`, then \`task_wait\` for the result.
   Do not run the \`codex\` command-line tool yourself: it may be an outdated version, and its result is not tracked.
 - Codex works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
+- Write the prompt as a brief, since Codex cannot see your conversation: the user's request in their own words,
+  the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).
+- When a command shows whether the work is right (\`npm test\`, \`pytest\`, \`cargo test\` …), pass it as \`check\`:
+  duet runs it after Codex finishes and adds PASSED/FAILED with the output, so you review with evidence.
+- Results show the tokens each task used and how much of Codex's usage limits is used. Near a limit duet stops
+  handing work to Codex: tell the user, and go on only with their words as \`user_approval\`.
 - The task appears as its own thread in the Codex app, in the project of \`cwd\` (created if missing), so the user
   can open it there, watch it and continue it. Tell the user so when you hand something over.
 - Models: the first \`ask_codex\` lists Codex's models and thinking levels instead of starting. Show them to the
@@ -66,7 +72,8 @@ You are connected to OpenAI Codex, another coding agent on this machine, through
   changes with \`task_followup\` (same worktree, Codex redoes it); repeat until it is good, then \`task_apply\`
   brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted and why.
 - Round limit: one conversation with Codex (a task and its follow-ups) may have a few rounds (5 by default).
-  Then duet refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to keep going.
+  Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not converged,
+  and ask whether to keep going.
   Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words. Never start a
   new task to get around the limit.
 - If a prompt starts with \`[duet task <id>]\`, Codex handed that task to you: do it; your final answer is
@@ -83,6 +90,10 @@ The user does not need to say "duet".
   "let Antigravity…"), use the \`ask_antigravity\` tool with the project folder as \`cwd\`, then \`task_wait\` for
   the result. Do not run the \`agy\` CLI or drive the Antigravity app yourself.
 - Antigravity works read-only by default. Pass \`allow_edits: true\` only when the user asked for changes.
+- Write the prompt as a brief, since Antigravity cannot see your conversation: the user's request in their own
+  words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).
+- When a command shows whether the work is right (\`npm test\`, \`pytest\`, \`cargo test\` …), pass it as \`check\`:
+  duet runs it after Antigravity finishes and adds PASSED/FAILED with the output, so you review with evidence.
 - When the Antigravity app is running, the task appears as its own conversation in the app, in the project of
   \`cwd\` (created if missing), so the user can open it there, watch it and continue it. Tell the user so when you
   hand something over. (If the app is closed, it runs with the agy CLI instead and is not shown in the app.)
@@ -96,8 +107,8 @@ The user does not need to say "duet".
   good, send concrete changes with \`task_followup\` (same worktree, Antigravity redoes it); repeat until it is good,
   then \`task_apply\` brings it into the project (or \`task_discard\` drops it). Tell the user what you accepted.
 - Round limit: one conversation with Antigravity (a task and its follow-ups) may have a few rounds (5 by
-  default). Then duet refuses more \`task_followup\`: stop, tell the user where things stand and ask whether to
-  keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
+  default). Then duet refuses more \`task_followup\`: stop, tell the user where things stand and why it has not
+  converged, and ask whether to keep going. Only if the user says so, call \`task_followup\` with \`user_approval\` set to the user's words.
   Never start a new task to get around the limit.
 - If a prompt starts with \`[duet task <id>]\`, Antigravity handed that task to you; your final message is
   returned to it automatically, so make it a complete report.
@@ -236,7 +247,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'duet',
     displayName: 'Codex bridge (duet)',
-    version: '0.4.0',
+    version: '0.5.0',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 

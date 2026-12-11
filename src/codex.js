@@ -10,6 +10,8 @@ import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { AppServer, ensureCodexProject } from './codex-appserver.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges } from './runner.js';
+import { fromCodex, codexTurnUsage, saveCodexQuota } from './usage.js';
+import { checkTask } from './check.js';
 
 const NAMES = { antigravity: 'Antigravity', user: 'the user' };
 
@@ -19,8 +21,10 @@ function instructions(task) {
   return [
     `[duet task ${task.id}] This task was handed to you by ${from} through the duet bridge.`,
     task.options.allow_edits ? '' : 'This is a read-only task: do not modify any files.',
+    task.options.check ? `When you finish, duet runs \`${task.options.check}\` to check the work; make sure it passes.` : '',
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
     'self-contained report: what you found or did, which files you changed, and anything left open.',
+    'If the task lists acceptance criteria, say for each one whether it is met.',
   ].filter(Boolean).join('\n');
 }
 
@@ -98,12 +102,20 @@ async function runCodexAppServer(task) {
   let steps = 0;
   let threadId = opts.session_id || null;
   let turnId = null;
+  let firstUsage = null;
+  let lastUsage = null;
   let finish;
   const finished = new Promise((r) => { finish = r; });
   server.onNotification((m) => {
     const p = m.params || {};
     if (m.method === '__exit') { finish({ status: 'failed', error: { message: p.reason } }); return; }
     if (threadId && p.threadId && p.threadId !== threadId) return;
+    if (m.method === 'account/rateLimits/updated') { try { saveCodexQuota(p.rateLimits); } catch { /* not essential */ } return; }
+    if (m.method === 'thread/tokenUsage/updated' && p.tokenUsage && (!turnId || !p.turnId || p.turnId === turnId)) {
+      firstUsage ||= p.tokenUsage;
+      lastUsage = p.tokenUsage;
+      return;
+    }
     if (m.method === 'item/completed') {
       steps += 1;
       const item = p.item || {};
@@ -162,15 +174,17 @@ async function runCodexAppServer(task) {
   if (h.getTask(taskId).status === 'cancelled') return;
   const result = (finalAnswer || lastAgentMessage).trim();
   const changes = finishChanges(task, tracker);
+  const usage = codexTurnUsage(firstUsage, lastUsage);
   if (turn.status === 'completed' && !(failure && !result)) {
-    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps } });
+    const check = await checkTask(task, cwd);
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { steps, usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     const err = turn.error?.message || failure || `the Codex turn ended as ${turn.status}`;
     h.updateTask(taskId, {
       status: 'failed',
       result: (result || '') + changes || null,
       error: [err, server.stderr.trim() && `stderr:\n${tail(server.stderr)}`].filter(Boolean).join('\n\n'),
-      meta: { steps },
+      meta: { steps, usage },
     });
   }
 }
@@ -204,6 +218,7 @@ async function runCodexExec(task) {
   let lastAgentMessage = '';
   let failure = '';
   let steps = 0;
+  let usage = null;
   const { code, stderr, spawnError } = await runJsonl(codexBin(), buildCodexArgs(task, lastFile, model), {
     cwd: workDir(task),
     env: delegatedEnv(),
@@ -216,7 +231,8 @@ async function runCodexExec(task) {
         steps += 1;
         if (ev.item?.type === 'agent_message' && ev.item.text) lastAgentMessage = ev.item.text;
         if (steps % 5 === 0) h.updateTask(taskId, { meta: { steps } });
-      } else if (ev.type === 'turn.failed') failure = ev.error?.message || 'turn failed';
+      } else if (ev.type === 'turn.completed' && ev.usage) usage = fromCodex(ev.usage);
+      else if (ev.type === 'turn.failed') failure = ev.error?.message || 'turn failed';
       else if (ev.type === 'error' && ev.message) failure = ev.message;
     },
   });
@@ -227,14 +243,15 @@ async function runCodexExec(task) {
   result = result || lastAgentMessage;
   const changes = finishChanges(task, tracker);
   if (code === 0 && !failure) {
-    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes, meta: { steps, exit_code: code } });
+    const check = await checkTask(task, workDir(task));
+    h.updateTask(taskId, { status: 'done', result: (result || '(Codex finished without a final message.)') + changes + check.text, meta: { steps, exit_code: code, usage, ...(check.meta ? { check: check.meta } : {}) } });
   } else {
     const err = spawnError ? `Could not start codex (${codexBin()}): ${spawnError}` : failure;
     h.updateTask(taskId, {
       status: 'failed',
       result: (result || '') + changes || null,
       error: [err, stderr.trim() && `stderr:\n${tail(stderr)}`].filter(Boolean).join('\n\n') || `codex exited with code ${code}`,
-      meta: { steps, exit_code: code },
+      meta: { steps, exit_code: code, usage },
     });
   }
 }

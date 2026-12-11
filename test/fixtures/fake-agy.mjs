@@ -44,5 +44,5 @@ emit({ event: 'result', result: {
     `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.DUET_DELEGATED} cwd=${process.cwd()}`,
     `PROMPT<<${prompt}>>`,
   ].join('\n'),
-  usage: { total_tokens: 1 },
+  usage: { input_tokens: 300, output_tokens: 40, thinking_tokens: 10, cache_read_tokens: 100, total_tokens: 340 },
 } });

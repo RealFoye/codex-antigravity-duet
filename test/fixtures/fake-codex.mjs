@@ -15,6 +15,15 @@ if (args[0] === 'debug' && args[1] === 'models') {
   ] }));
   process.exit(0);
 }
+if (args[0] === 'sandbox') {
+  // `codex sandbox -P :workspace -C DIR -- CMD…`: run CMD in DIR (the real one adds the sandbox).
+  if (process.env.FAKE_CODEX_NO_SANDBOX === '1') { process.stderr.write("error: unrecognized subcommand 'sandbox'\n"); process.exit(2); }
+  const { spawnSync } = await import('node:child_process');
+  const dir = args[args.indexOf('-C') + 1];
+  const cmd = args.slice(args.indexOf('--') + 1);
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, stdio: 'inherit' });
+  process.exit(r.status ?? 1);
+}
 if (args[0] === 'app-server') {
   if (process.env.FAKE_CODEX_NO_APPSERVER === '1') { process.stderr.write("error: unrecognized subcommand 'app-server'\n"); process.exit(2); }
   await appServer();
@@ -54,7 +63,8 @@ async function appServer() {
         threads[id] = { ...p, resumed: false };
         return ok({ thread: { id, cwd: p.cwd } });
       }
-      case 'thread/resume': threads[p.threadId] = { ...p, resumed: true }; return ok({ thread: { id: p.threadId } });
+      // A resumed thread's token totals include its earlier turns.
+      case 'thread/resume': threads[p.threadId] = { ...p, resumed: true, tokens: { inputTokens: 5000, cachedInputTokens: 3000, outputTokens: 100 } }; return ok({ thread: { id: p.threadId } });
       case 'thread/name/set': threads[p.threadId].name = p.name; return ok({});
       case 'turn/interrupt': return ok({});
       case 'turn/start': {
@@ -64,6 +74,14 @@ async function appServer() {
         ok({ turn: { id: turnId, status: 'inProgress', items: [] } });
         const note = (method, params) => send({ jsonrpc: '2.0', method, params: { threadId: p.threadId, ...params } });
         note('turn/started', { turn: { id: turnId } });
+        // Like the real one: account limits, and thread token totals after each model call.
+        const quota = Number(text.match(/QUOTA(\d+)/)?.[1] ?? 20);
+        send({ jsonrpc: '2.0', method: 'account/rateLimits/updated', params: { rateLimits: { primary: { usedPercent: quota, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, secondary: { usedPercent: 10, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 86400 }, planType: 'plus' } } });
+        t.tokens ||= { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+        for (const call of [{ inputTokens: 1000, cachedInputTokens: 600, outputTokens: 30 }, { inputTokens: 200, cachedInputTokens: 200, outputTokens: 4 }]) {
+          for (const k of Object.keys(call)) t.tokens[k] += call[k];
+          note('thread/tokenUsage/updated', { turnId, tokenUsage: { total: { ...t.tokens }, last: call } });
+        }
         if (text.includes('SLOW')) await new Promise((r) => setTimeout(r, 3000));
         if (text.includes('PLEASE FAIL')) {
           process.stderr.write('something went wrong\n');
