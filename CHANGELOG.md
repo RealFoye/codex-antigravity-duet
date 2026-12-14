@@ -2,6 +2,7 @@
 
 ## Unreleased / 待发布
 
+- **[Offline review demo](docs/DEMO.md).** Run `node scripts/demo.mjs` to try two rounds and apply only the accepted revision in a temporary Git repo. The bilingual READMEs now include a 30-second replay and explain when a conversation appears in the desktop app. The demo uses real MCP and Git with a scripted worker.
 - **Keep the whole proposal.** Review and apply include commits made after isolation. An unknown base leaves the worktree intact. Scope checks use both sides of a rename and raw Unicode paths.
 - **Reliable waiting.** A broken result file no longer hides a stored result or causes a busy loop. Invalid timeouts are rejected. Applying or discarding a worktree refreshes the cached result in every round.
 - **Verify the selected agents.** Either Claude Code pairing works without the third client. First install no longer assumes Codex is present.
@@ -9,6 +10,7 @@
 
 中文：
 
+- **[离线审查演示](docs/DEMO.md)。** 运行 `node scripts/demo.mjs`，在临时 Git 仓库完成两轮审查，只应用通过的版本。中英文 README 新增 30 秒实测回放，并注明哪些会话会在桌面端显示。MCP 和 Git 实际运行，模型由离线测试脚本代替。
 - **保留隔离副本中的提交。** 审查和应用都包含已提交及后续未提交的改动。缺少原始基准时保留副本。范围检查识别中文文件名和重命名前后的路径。
 - **等待结果不再空转。** 缓存异常时可从数据库读取结果；无效超时参数会报错。应用或丢弃副本后，同一副本的各轮缓存都会刷新。
 - **只验证所选客户端。** 两种包含 Claude Code 的双端组合都无需第三个客户端。首次自动安装不再假定已装 Codex。

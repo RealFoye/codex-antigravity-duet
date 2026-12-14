@@ -2,21 +2,39 @@
 
 [![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
 
-# codex-antigravity-duet: Codex and Antigravity as a duet
+# Duet
 
-`duet` is a small local tool that lets AI coding agents — OpenAI Codex, Google Antigravity and Anthropic's Claude Code, any two of them or all three — hand tasks to each other, discuss, leave each other notes, and share config. It is an MCP server installed in each of them. Work handed from one to another shows up in the other's app, where you can open it and keep chatting.
+**Review a coding agent’s patch before it touches your checkout.** Duet connects Codex, Antigravity and Claude Code through a local MCP server. Use `isolate: true` to get a diff from a separate Git worktree, ask for changes, then apply the revision you want.
 
-Use it to call Codex from Antigravity, or Antigravity from Codex: get a second opinion, have one agent review the other's code, or delegate a whole task. Think of it as a Codex–Antigravity–Claude bridge: one MCP plugin that connects the OpenAI Codex app or CLI, the Google Antigravity app (Gemini and the other models it offers) or its CLI `agy`, and Claude Code.
+**[30-second demo · text version](docs/DEMO.md)** · Real MCP and Git, with a scripted offline worker instead of a live model.
+
+![Duet review: reject “Buy now”, ask for “Review order” in the same worktree, then apply only that revision.](docs/assets/duet-review.gif)
+
+## Try it in three steps
+
+Use Node.js 22.13+, npm and Git in a POSIX shell. The first two commands download the project and its dependencies. The demo itself runs offline in a temporary repo, without an agent account or changes to your agent settings.
+
+```sh
+git clone https://github.com/RealFoye/codex-antigravity-duet.git
+cd codex-antigravity-duet && npm ci --ignore-scripts
+node scripts/demo.mjs
+```
+
+Already have the dependencies? Run just the last line. The original button stays `Continue` through both reviews. Only `task_apply` changes it to `Review order`, leaving the change unstaged.
+
+**For your own project:** [Connect your agents](#install-by-hand) · [Run a review loop](#delegate-review-redo) · [Check app and CLI limits](#good-to-know)
 
 > Unofficial project, not affiliated with OpenAI, Google or Anthropic. Codex, Antigravity and Claude are their respective companies' products.
+
+## What you can do
 
 | Feature | What it does |
 | --- | --- |
 | **Antigravity → Codex** | Say "ask Codex to review …" in Antigravity. duet starts a Codex conversation in the background, and the result comes back to Antigravity on its own. |
-| **Codex → Antigravity** | Say "hand this to Antigravity …" in Codex. duet has the Antigravity app start a conversation for it, and the result comes back to Codex. |
+| **Codex → Antigravity** | Ask Codex to hand a task to Antigravity. Duet returns the result to Codex whether the task ran in the app or via the CLI. |
 | **Claude too: any two, or all three** | Set duet up for the agents you use: Codex + Antigravity, Codex + Claude Code, Antigravity + Claude Code, or all three. Each app only gets tools for the others that are set up. |
 | **Claude on your plan, or on Antigravity's** | "Have Claude do it" runs either in Claude Code (your Claude plan) or as a Claude model inside Antigravity (Antigravity's quota). You choose once; without Claude Code it goes through Antigravity. |
-| **Visible in both apps** | Hand work to Antigravity from the Codex project "111", and the conversation appears in the Antigravity app's "111" project (and the other way round). Open it to watch the whole run or keep chatting. If the other app has no project for that folder yet, one is created. |
+| **Where to continue** | App-backed Codex and Antigravity tasks can appear in the receiving project. Antigravity CLI sessions do not appear in its desktop app. For Claude Code, use the resume command in the result. |
 | **Multi-round discussion** | `task_followup` continues the same conversation; the other agent remembers what was said, so the two can argue and correct each other. |
 | **Round limit** | After 5 rounds in one conversation (configurable), duet stops and the agent must report to you and ask whether to go on; only your OK buys another 5 rounds. Two AIs cannot talk in circles until your tokens are gone. |
 | **Acceptance checks** | Hand off with a test command (`npm test`, `pytest` …). When the work is done, duet runs it in Codex's sandbox and puts PASSED / FAILED and the output in the result, so the reviewer starts from evidence. |
@@ -293,7 +311,7 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 
 - Claude Code works the same way: a task for Claude runs `claude -p` in the background, in the folder of the task.
 - The two agents exchange only two things: **the task handed over** and **the other agent's final answer**; the sender does not see the steps in between. To watch them, open that conversation in the other app; full logs are also kept in `~/.duet/jobs/<task_id>/`. duet itself reads the approval requests in Antigravity conversations, to approve or decline them.
-- Multi-round discussions continue the other side's same conversation (Codex thread / Antigravity conversation); the other side keeps the context, and every round is visible in its app.
+- Multi-round discussions continue the other side's same conversation (Codex thread / Antigravity conversation); the other side keeps the context. [Desktop visibility depends on the backend.](#good-to-know)
 - Projects follow folders: the conversation goes into the other app's project whose folder contains the task's `cwd` (the innermost one); if there is none, a project named after the folder is created.
 - At most 4 open tasks per side at a time.
 

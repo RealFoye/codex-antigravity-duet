@@ -2,21 +2,39 @@
 
 [![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
 
-# codex-antigravity-duet：让 Codex 和 Antigravity 二重奏
+# Duet
 
-`duet` 是一个本地小工具，让编程 agent——OpenAI Codex、Google Antigravity、Anthropic 的 Claude Code，任选两个或三个都用——互相派活、讨论、留言，并同步配置。它是装在每个 agent 里的 MCP 服务。派出去的活在对方的 App 里能看到、能接着聊。
+**先看另一个编程助手改了什么，再决定要不要用。** Duet 通过本地 MCP 服务连接 Codex、Antigravity 和 Claude Code。开启 `isolate: true`，让对方在独立的 Git 工作副本里改代码。看过 diff 后，可以打回重做，满意了再应用。
 
-可以在 Antigravity 里调用 Codex，也可以在 Codex 里调用 Antigravity：请对方给第二意见、让一方审查另一方写的代码，或者把整个任务交出去。可以把它理解成 Codex、Antigravity 和 Claude 之间的桥（bridge）：一个 MCP 插件，把 OpenAI Codex（App 或命令行）、Google Antigravity（App，可用 Gemini 等模型；或它的命令行 `agy`）和 Claude Code 连起来。
+**[30 秒演示 · 文字版](docs/DEMO.md)** · MCP 和 Git 都实际运行，负责改代码的是离线测试脚本，不是真实模型。
+
+![Duet 代码审查：第一版写成“立即购买”，要求在同一副本里改为“核对订单”，最后只应用第二版。](docs/assets/duet-review.gif)
+
+## 三步跑通演示
+
+需要 Node.js 22.13+、npm、Git 和兼容 POSIX 的终端（如 macOS 的终端）。前两条命令下载项目和依赖，演示本身在临时仓库里离线运行，不用登录编程助手，也不会改动你的助手配置。
+
+```sh
+git clone https://github.com/RealFoye/codex-antigravity-duet.git
+cd codex-antigravity-duet && npm ci --ignore-scripts
+node scripts/demo.mjs
+```
+
+已经装好依赖？只跑最后一行。两轮审查中，原目录的按钮一直是 `Continue`。直到调用 `task_apply`，它才变成 `Review order`，改动不会自动暂存或提交。
+
+**要用在自己的项目里？** [连接编程助手](#手动安装) · [查看用法](#在-agent-里怎么用) · [了解 App 与命令行的区别](#注意事项)
 
 > 非官方项目，与 OpenAI、Google、Anthropic 无关。Codex、Antigravity 和 Claude 是各自公司的产品名。
+
+## 主要功能
 
 | 功能 | 说明 |
 | --- | --- |
 | **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，duet 在后台开一个 Codex 对话去做，结果自动回到 Antigravity。 |
-| **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」，duet 让 Antigravity App 开一个对话去做，结果自动回到 Codex。 |
+| **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」。无论任务通过 App 还是命令行运行，结果都会返回 Codex。 |
 | **也支持 Claude：任选两个或三个** | 按你实际用的装：Codex + Antigravity、Codex + Claude Code、Antigravity + Claude Code，或者三个都装。每个 App 里只出现装上的对方的工具。 |
 | **Claude 用谁的额度由你选** | “让 Claude 做”可以走 Claude Code（你的 Claude 套餐额度），也可以走 Antigravity 里的 Claude 模型（Antigravity 的额度）。选一次就记住；没装 Claude Code 时自动走 Antigravity。 |
-| **两边 App 里都看得到** | 在 Codex 的 111 项目里派活给 Antigravity，Antigravity App 的 111 项目里就会出现这个对话（反过来也一样）；你可以点进去看全过程、接着聊。对方 App 里还没有这个文件夹的项目时，自动新建一个。 |
+| **在哪儿接着聊** | 通过 App 派给 Codex 或 Antigravity 的任务可以在接收方项目里查看。通过命令行运行的 Antigravity 会话不显示在桌面端，Claude Code 会话可按结果中的命令恢复。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
 | **验收命令** | 派活时带一条测试命令（`npm test`、`pytest` 等）。对方做完后，duet 在 Codex 的沙盒里跑一遍，把通过 / 失败和输出写进结果，审查的一方拿着证据开始审。 |
@@ -290,7 +308,7 @@ node bin/duet.js uninstall
 
 - Claude Code 也一样：给 Claude 的任务在后台用 `claude -p` 跑，在任务的文件夹里。
 - 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.duet/jobs/<task_id>/`。duet 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
-- 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存；在 App 里也能看到每一轮。
+- 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存。[能否在桌面端查看取决于运行方式。](#注意事项)
 - 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
 - 每边同时最多 4 个进行中的任务。
 
