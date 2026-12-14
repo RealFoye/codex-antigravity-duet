@@ -9,7 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { paths, duetServerProcesses } from './paths.js';
 import { runningShims, SHIM_VERSION } from './mcp-shim.js';
 import { describeTools, VERSION } from './mcp.js';
-import { peersOf, claudeBin, claudeInstalled } from './agents.js';
+import { AGENTS, installedAgents, peersOf, claudeBin, claudeInstalled } from './agents.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
 import { codexInfo } from './status.js';
@@ -44,8 +44,8 @@ async function toolsOf({ command, args = [], env = {} }) {
 const scriptOf = (args = []) => args.find((a) => /duet\.js$/.test(a));
 const short = (p) => p.replace(os.homedir(), '~');
 
-/** Check one side's MCP server definition: the script exists, it starts, it offers ask_<peer>. */
-async function checkServer(label, def, wantTool) {
+/** Check one side's MCP server definition: the script exists, it starts, it offers every configured ask_<peer>. */
+async function checkServer(label, def, wanted) {
   if (!def?.command) return { status: 'fail', name: label, detail: 'no duet MCP server is configured', fix: REINSTALL };
   const script = scriptOf(def.args);
   if (script && !fs.existsSync(script)) {
@@ -56,8 +56,9 @@ async function checkServer(label, def, wantTool) {
   }
   try {
     const tools = await toolsOf(def);
-    if (!tools.includes(wantTool)) return { status: 'fail', name: label, detail: `it started but does not offer ${wantTool} (tools: ${tools.join(', ')})`, fix: REINSTALL };
-    return { status: 'ok', name: label, detail: `starts and offers ${wantTool} and ${tools.length - 1} more tools` };
+    const missing = wanted.find((tool) => !tools.includes(tool));
+    if (missing) return { status: 'fail', name: label, detail: `it started but does not offer ${missing} (tools: ${tools.join(', ')})`, fix: REINSTALL };
+    return { status: 'ok', name: label, detail: `starts and offers ${wanted[0]} and ${tools.length - 1} more tools` };
   } catch (e) {
     return { status: 'fail', name: label, detail: `it does not start: ${e.message.split('\n')[0]}`, fix: `run "${def.command} ${(def.args || []).join(' ')}" to see the error` };
   }
@@ -115,54 +116,55 @@ export async function runChecks() {
     add({ status: 'fail', name: 'Task database', detail: `${short(paths.hubDb)}: ${e.message}`, fix: `check that ${short(paths.duetHome)} is writable` });
   }
 
-  if (!state.bridge.codex && !state.bridge.antigravity && !state.bridge.claude) {
+  const selected = AGENTS.filter((a) => state.bridge[a]);
+  const wanted = (agent) => peersOf(agent, selected).map((peer) => `ask_${peer}`);
+  if (!selected.length) {
     add({ status: 'fail', name: 'duet', detail: 'not installed on either side yet', fix: REINSTALL });
+  } else if (selected.length < 2) {
+    add({ status: 'fail', name: 'duet', detail: 'only one agent is configured', fix: 'choose two or more agents with node bin/duet.js install --agents …' });
+    return checks;
   }
 
   // Codex
-  const cx = await codexInfo();
-  add(cx.version
-    ? { status: 'ok', name: 'Codex', detail: `${cx.version} (${short(cx.bin)})` }
-    : { status: 'fail', name: 'Codex', detail: cx.error, fix: 'install Codex (the CLI, or the Codex / ChatGPT app), or set DUET_CODEX_BIN to its codex binary' });
   if (state.bridge.codex) {
+    const cx = await codexInfo();
+    add(cx.version
+      ? { status: 'ok', name: 'Codex', detail: `${cx.version} (${short(cx.bin)})` }
+      : { status: 'fail', name: 'Codex', detail: cx.error, fix: 'install Codex (the CLI, or the Codex / ChatGPT app), or set DUET_CODEX_BIN to its codex binary' });
     const cfg = readCodexConfig();
     if (!cfg.ok) add({ status: 'fail', name: 'Codex config', detail: cfg.error, fix: `fix ${short(paths.codexConfig)} by hand, then "${REINSTALL}"` });
-    else add(await checkServer('Codex: duet MCP server', cfg.data.mcp_servers?.duet, 'ask_antigravity'));
+    else add(await checkServer('Codex: duet MCP server', cfg.data.mcp_servers?.duet, wanted('codex')));
     const md = fs.existsSync(paths.codexAgentsMd) ? fs.readFileSync(paths.codexAgentsMd, 'utf8') : '';
     add(/## duet: .* bridge/.test(md)
       ? { status: 'ok', name: 'Codex: rules', detail: `${short(paths.codexAgentsMd)} tells Codex when to use duet` }
       : { status: 'warn', name: 'Codex: rules', detail: `${short(paths.codexAgentsMd)} has no duet block, so Codex may not think of duet on its own`, fix: REINSTALL });
-  } else if (state.bridge.antigravity) {
-    add({ status: 'warn', name: 'Codex side', detail: 'not installed (installed with --antigravity-only)', fix: REINSTALL });
   }
 
   // Antigravity
   if (state.bridge.antigravity) {
     let def = null;
     try { def = JSON.parse(fs.readFileSync(path.join(paths.agPluginDir, 'mcp_config.json'), 'utf8')).mcpServers?.bridge; } catch { /* missing */ }
-    add(await checkServer('Antigravity: duet plugin', def, 'ask_codex'));
+    add(await checkServer('Antigravity: duet plugin', def, wanted('antigravity')));
     add(fs.existsSync(path.join(paths.agPluginDir, 'rules', 'duet-bridge.md'))
       ? { status: 'ok', name: 'Antigravity: rules', detail: 'the plugin tells Antigravity when to use duet' }
       : { status: 'warn', name: 'Antigravity: rules', detail: 'the plugin has no duet rule', fix: REINSTALL });
-  } else if (state.bridge.codex) {
-    add({ status: 'warn', name: 'Antigravity side', detail: 'not installed (installed with --codex-only)', fix: REINSTALL });
-  }
-  const app = findApp();
-  const agy = agyInstalled() ? await agyVersion() : null;
-  if (app) {
-    // duet drives the app through the local interface the app opens for its own client. It is not
-    // a published API, so check that it still answers the way duet expects (an app update may change it).
-    try {
-      await rpc(app, 'ListProjects', {}, { timeoutMs: 10000 });
-      const { models } = await appModels(app);
-      if (!models.length) throw new Error('it lists no models');
-      add({ status: 'ok', name: 'Antigravity app', detail: `running${app.version ? ` (${app.version})` : ''}; its local interface answers (${models.length} models), so tasks for Antigravity show up in it` });
-    } catch (e) {
-      add({ status: agy ? 'warn' : 'fail', name: 'Antigravity app', detail: `running${app.version ? ` (${app.version})` : ''}, but its local interface does not answer as duet expects (${e.message.split('\n')[0]}); an app update may have changed it${agy ? ', so tasks for Antigravity fall back to the agy CLI' : ''}`, fix: 'restart the Antigravity app; if it persists, report it at https://github.com/RealFoye/codex-antigravity-duet/issues' });
+    const app = findApp();
+    const agy = agyInstalled() ? await agyVersion() : null;
+    if (app) {
+      // duet drives the app through the local interface the app opens for its own client. It is not
+      // a published API, so check that it still answers the way duet expects (an app update may change it).
+      try {
+        await rpc(app, 'ListProjects', {}, { timeoutMs: 10000 });
+        const { models } = await appModels(app);
+        if (!models.length) throw new Error('it lists no models');
+        add({ status: 'ok', name: 'Antigravity app', detail: `running${app.version ? ` (${app.version})` : ''}; its local interface answers (${models.length} models), so tasks for Antigravity show up in it` });
+      } catch (e) {
+        add({ status: agy ? 'warn' : 'fail', name: 'Antigravity app', detail: `running${app.version ? ` (${app.version})` : ''}, but its local interface does not answer as duet expects (${e.message.split('\n')[0]}); an app update may have changed it${agy ? ', so tasks for Antigravity fall back to the agy CLI' : ''}`, fix: 'restart the Antigravity app; if it persists, report it at https://github.com/RealFoye/codex-antigravity-duet/issues' });
+      }
     }
+    else if (agy) add({ status: 'warn', name: 'Antigravity app', detail: `not running, so tasks for Antigravity use the agy CLI (${agy}) and do not show up in the app`, fix: 'open the Antigravity app' });
+    else add({ status: 'warn', name: 'Antigravity app', detail: 'not running, and the agy CLI is not installed: tasks for Antigravity cannot run until one of them is there', fix: `open the Antigravity app (or install its CLI: ${AGY_INSTALL})` });
   }
-  else if (agy) add({ status: 'warn', name: 'Antigravity app', detail: `not running, so tasks for Antigravity use the agy CLI (${agy}) and do not show up in the app`, fix: 'open the Antigravity app' });
-  else add({ status: 'warn', name: 'Antigravity app', detail: 'not running, and the agy CLI is not installed: tasks for Antigravity cannot run until one of them is there', fix: `open the Antigravity app (or install its CLI: ${AGY_INSTALL})` });
 
   // Claude Code
   if (state.bridge.claude) {
@@ -170,8 +172,7 @@ export async function runChecks() {
     else {
       let def = null;
       try { def = JSON.parse(fs.readFileSync(paths.claudeJson, 'utf8')).mcpServers?.duet; } catch { /* missing */ }
-      const want = peersOf('claude')[0];
-      add(await checkServer('Claude Code: duet MCP server', def, `ask_${want || 'codex'}`));
+      add(await checkServer('Claude Code: duet MCP server', def, wanted('claude')));
     }
   }
 
@@ -181,7 +182,7 @@ export async function runChecks() {
 
   // Leftovers of cxag, duet's old name
   const oldHome = path.join(process.env.HOME || os.homedir(), '.cxag');
-  const cfgText = readCodexConfig().text || '';
+  const cfgText = state.bridge.codex ? readCodexConfig().text || '' : '';
   if (fs.existsSync(path.join(oldHome, 'state.json')) || /# >>> cxag managed block/.test(cfgText) || fs.existsSync(path.join(paths.agPluginsDir, 'cxag'))) {
     add({ status: 'warn', name: 'Old cxag setup', detail: 'cxag (duet\'s old name) is still set up next to duet', fix: `${REINSTALL} (it moves cxag over)` });
   }
@@ -203,9 +204,15 @@ export function formatChecks(checks) {
   } else {
     lines.push(`Result: PASS${warns ? ` (${warns} warning${warns > 1 ? 's' : ''})` : ''}`);
     lines.push('');
-    lines.push('Next: open a new Codex conversation (Codex loads duet when a conversation starts); Antigravity loads the plugin by itself;');
-    lines.push('a new Claude Code session picks duet up too. Later updates (node bin/duet.js update) need no restart.');
-    lines.push('Then try, in Antigravity: "Ask Codex what this project does". The first time, it lists Codex\'s models for you to pick one.');
+    const selected = installedAgents();
+    const next = [];
+    if (selected.includes('codex')) next.push('open a new Codex conversation');
+    if (selected.includes('antigravity')) next.push('Antigravity loads the plugin by itself');
+    if (selected.includes('claude')) next.push('start a new Claude Code session');
+    lines.push(`Next: ${next.join('; ')}.`);
+    const from = selected.includes('antigravity') ? 'antigravity' : 'codex';
+    const to = selected.find((agent) => agent !== from);
+    if (to) lines.push(`Then try, in ${APP_NAME[from]}: "Ask ${APP_NAME[to]} what this project does".`);
   }
   return { text: lines.join('\n'), fails, warns };
 }

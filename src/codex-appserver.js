@@ -28,7 +28,7 @@ export class AppServer {
     this.events = eventsFile ? fs.createWriteStream(eventsFile, { flags: 'a' }) : null;
     this.child = spawn(bin, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     if (this.child.pid) onSpawn?.(this.child.pid);
-    this.child.stderr.on('data', (c) => { this.stderr = (this.stderr + c).slice(-8000); });
+    this.child.stderr.setEncoding('utf8').on('data', (c) => { this.stderr = (this.stderr + c).slice(-8000); });
     this.child.stdin.on('error', () => { /* the server died; the exit handler reports it */ });
     const fail = (why) => {
       if (this.exited) return;

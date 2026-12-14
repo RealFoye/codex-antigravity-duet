@@ -266,12 +266,12 @@ export function runJsonl(bin, args, { cwd, input = null, env, eventsFile, onEven
       try { ev = JSON.parse(line); } catch { return; }
       try { onEvent?.(ev); } catch { /* a bad event must not kill the run */ }
     };
-    child.stdout.on('data', (chunk) => {
+    child.stdout.setEncoding('utf8').on('data', (chunk) => {
       buf += chunk;
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) { flush(buf.slice(0, nl)); buf = buf.slice(nl + 1); }
     });
-    child.stderr.on('data', (c) => { stderr = (stderr + c).slice(-8000); });
+    child.stderr.setEncoding('utf8').on('data', (c) => { stderr = (stderr + c).slice(-8000); });
     child.on('error', (e) => { spawnError = e.message; });
     child.on('close', (code) => {
       flush(buf);

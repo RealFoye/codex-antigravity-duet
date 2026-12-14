@@ -39,6 +39,11 @@ export function snapshot(dir) {
   return { root, base: stash || git(root, ['rev-parse', 'HEAD']).trim(), untracked: untracked(root) };
 }
 
+// Git normally quotes Unicode names and reports just the destination of a rename.
+// A scope check needs raw paths, including the removed source.
+const changedNames = (root, base, cached = false) =>
+  git(root, ['diff', ...(cached ? ['--cached'] : []), '--name-only', '-z', '--no-renames', base, '--']).split('\0').filter(Boolean);
+
 /** Changes since `snap`: changed tracked files plus files the agent created. */
 export function changesSince(snap) {
   const { root } = snap;
@@ -51,7 +56,7 @@ export function changesSince(snap) {
     diff += git(root, ['diff', '--no-index', '--binary', '--', '/dev/null', f], { allowExit1: true });
     stat.push(` ${f} (new file)`);
   }
-  const names = [...git(root, ['diff', '--name-only', snap.base, '--']).split('\n').filter(Boolean), ...created];
+  const names = [...changedNames(root, snap.base), ...created];
   return { diff, files: stat.map((l) => l.trim()), names, root };
 }
 
@@ -74,13 +79,17 @@ export function createWorktree(dir, dest) {
   return { root, path: dest, cwd, base: git(dest, ['rev-parse', 'HEAD']).trim() };
 }
 
-/** Everything the agent changed in the worktree, as one patch against the worktree's HEAD. */
+/** The full proposal since isolation, including commits and any later uncommitted edits. */
 export function worktreeChanges(wt) {
+  // HEAD may have moved. Guessing it as the base could make apply delete a non-empty proposal.
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(wt.base)) {
+    throw new Error(`Cannot identify the original commit. The worktree is kept at ${wt.path} for manual review.`);
+  }
   git(wt.path, ['add', '-A']); // the worktree's own index, not the project's
-  const diff = git(wt.path, ['diff', '--cached', '--binary', 'HEAD']);
-  const files = git(wt.path, ['diff', '--cached', '--stat=100', 'HEAD']).trimEnd().split('\n').filter(Boolean);
+  const diff = git(wt.path, ['diff', '--cached', '--binary', wt.base, '--']);
+  const files = git(wt.path, ['diff', '--cached', '--stat=100', wt.base, '--']).trimEnd().split('\n').filter(Boolean);
   if (files.length) files.pop();
-  const names = git(wt.path, ['diff', '--cached', '--name-only', 'HEAD']).split('\n').filter(Boolean);
+  const names = changedNames(wt.path, wt.base, true);
   return { diff, files: files.map((l) => l.trim()), names, root: wt.path };
 }
 

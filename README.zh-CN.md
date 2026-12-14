@@ -48,7 +48,7 @@
 
 > 请在这台电脑上安装 https://github.com/RealFoye/codex-antigravity-duet 。先阅读它的 README.zh-CN.md 和 docs/AGENT_START.md，按里面的步骤做。改我的任何配置之前，先按 AGENT_START.md 问我几个问题，告诉我具体会改什么，等我同意再动手。装完运行 `node bin/duet.js verify`，把结果告诉我。
 
-agent 会先看看你的环境，问你几个问题（用哪些 App、能不能改它们的配置、duet 放在哪），然后安装，最后运行 `verify` 自检：按两个 App 实际的方式把 duet 启动一遍，不用任何 token。它照着做的步骤写在 [docs/AGENT_START.md](docs/AGENT_START.md)。
+agent 会先看看你的环境，问你几个问题（用哪些 App、能不能改它们的配置、duet 放在哪），然后安装，最后运行 `verify` 自检：按所选 App 实际的方式把 duet 启动一遍，不用任何 token。它照着做的步骤写在 [docs/AGENT_START.md](docs/AGENT_START.md)。
 
 ## 模型和额度：先看这里
 
@@ -104,13 +104,13 @@ node bin/duet.js install --agents codex,antigravity,claude # 或者指定：任�
 node bin/duet.js verify
 ```
 
-它会按 Codex 和 Antigravity 实际的方式把 duet 启动一遍（不调用模型，不用 token），最后给出 `Result: PASS` 或 `Result: FAIL`，每个问题都附上解决办法。然后新开一个 Codex 对话就能用了。`node bin/duet.js status` 随时可以看当前状态。
+它会逐一启动你选中的客户端对应的 duet 服务，检查互相派任务的工具（不调用模型，不用 token）。看到 `Result: PASS` 后，按提示打开对应会话；如果失败，按每条 `Fix:` 修复。`node bin/duet.js status` 随时可以看当前状态。
 
 想在任意目录直接用 `duet` 命令，可以 `npm link`。
 
 ## 更新
 
-一条命令，不用重启：
+一条命令，大多数更新不用重启：
 
 ```bash
 node bin/duet.js update --check   # 有没有新版本、新版本改了什么
@@ -119,7 +119,7 @@ node bin/duet.js update           # 更新：git pull、必要时 npm ci、insta
 
 每个 App 里常驻的 duet 只负责转话：每次调用都在一个新进程里用磁盘上最新的代码处理，所以 `update` 之后，App 下一次调用 duet 就是新版本。duet 的工具本身有变化时，它还会通知 App 刷新工具列表。只有常驻的那一小部分改了才需要重启，到时 `verify` 会提醒。文件夹里有你自己的改动时不会自动更新（`update` 会说明怎么处理）。
 
-0.7 之前的版本没有这一层，所以更新到 0.7 后还要最后重启一次：在 Antigravity 的 MCP Servers 里重启 duet（或重启 App），Codex 新开一个对话。
+这次修复长文本乱码时更新了常驻服务（shim 2）。如果 `verify` 提示仍在运行旧版本，只需在对应客户端重启一次：新开一个 Codex 对话或 Claude Code 会话，或在 Antigravity 的 MCP Servers 里重启 duet。
 
 **从 cxag 升级**：这个项目以前叫 cxag。更新后照样运行一次 `node bin/duet.js install`，它会自动：
 
@@ -186,6 +186,7 @@ Antigravity 审查 diff
 ```
 
 - 隔离副本是项目当前提交（HEAD）的 `git worktree`，放在 `~/.duet/jobs/<task_id>/worktree`。你还没提交的改动不在副本里，也不会被覆盖。
+- 审查和应用都以创建副本时的提交为基准，包含副本里已经提交的改动和之后的编辑。只带回文件变化，不带回提交历史。找不到原始基准时保留副本，留给你手动检查。
 - 合进项目前会先检查补丁能不能干净地打上；如果你在这期间改了同样的地方，会拒绝合入并保留副本，让你自己决定。
 - 不是 git 仓库的文件夹不能用隔离模式；直接改的模式下也就无法列出 diff，只能看对方的说明。
 - 反过来同样：在 Codex 里说「让 Antigravity 写，你来审查」。
@@ -214,10 +215,11 @@ Antigravity 审查 diff
 
 ### 等待、限时和改动范围
 
+- `duet await <编号> --timeout 30` 最多等 30 秒，超时后以退出码 124 结束等待，不取消任务。秒数必须为正；不限制时间就省略这个参数。结果文件写不了时，只要本地数据库可读，仍能显示已完成的结果。
 - **在后台等就不花 token**。每调一次 `task_wait` 就是一次模型调用，整段对话要重新发一遍。所以任务还没做完时，返回里会附上一条命令 `node …/bin/duet.js await <任务编号>`：agent 用它的终端工具在后台运行这条命令（Antigravity 和 Claude Code 都会在后台命令结束时通知 agent），等待期间不调用模型。`await` 每分钟打一行“还在跑”，结束时打出结果。不能在后台跑命令时，才用 `task_wait` 加长等待时间兜底（Codex 每次最多等 10 分钟）。
 - **每个任务都有限制**。任务跑满 60 分钟（单个任务用 `timeout_minutes` 改，全局用 `DUET_TASK_TIMEOUT_MIN`）、连续 20 分钟没有任何动静（`DUET_IDLE_TIMEOUT_MIN`）、或者同一条命令跑了 8 次（`DUET_REPEAT_LIMIT`，通常说明在原地打转），都会自动停下。已经做的部分保留，`task_followup` 可以在同一个会话里接着做。
 - **不准半途停下来问**。干活的一方会被告知：干活期间没人能回答它的问题，自己做合理的决定、做完，并在报告里说明。如果回答还是以提问结尾，结果里会标出来，派活的一方可以去问用户或者直接回复。
-- **改动范围**。`allowed_paths`（比如 `["src/editor", "test/*.test.ts"]`）告诉对方只能改哪些文件，结果里会列出越界改动的文件。这是事后检查，不是锁；要硬性隔离，用 `isolate: true` 再审查 diff。
+- **改动范围**。`allowed_paths`（比如 `["src/editor", "test/*.test.ts"]`）告诉对方只能改哪些文件，结果里会列出越界改动的文件。重命名时新旧两个路径都会检查，也支持中文文件名。这是事后检查，不是锁；要硬性隔离，用 `isolate: true` 再审查 diff。
 
 ## 命令行
 
@@ -233,7 +235,7 @@ duet cancel <id>
 duet rounds [N]                查看 / 设置每个会话最多来回几轮（默认 5）
 duet checks [allow|remove "…"] 验收命令允许用哪些命令
 duet verify                    自检：给出 PASS / FAIL，每个问题附解决办法
-duet update [--check]          更新到最新版本；App 不用重启就能用上
+duet update [--check]          更新到最新版本；是否重启以 verify 提示为准
 duet status                    两边的当前状态
 duet send --to codex "留言"
 duet inbox --as antigravity

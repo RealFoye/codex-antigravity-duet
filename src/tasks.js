@@ -276,7 +276,8 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
 
 function closeWorktree(wt, how) {
   for (const t of hub().tasksWithWorktree(wt.path)) {
-    hub().updateTask(t.id, { meta: { worktree: { ...t.meta.worktree, closed: how } } });
+    const updated = hub().updateTask(t.id, { meta: { worktree: { ...t.meta.worktree, closed: how } } });
+    writeFinal(updated); // every round has its own cached view of this shared worktree
   }
 }
 
@@ -341,9 +342,9 @@ export function cancel(taskId) {
 // ---- waiting without spending tokens --------------------------------------------------------
 
 /** Write a finished task's details where `duet await` can read them without opening the database. */
-export function writeFinal(task) {
+export function writeFinal(task, text) {
   if (!task || !TERMINAL.has(task.status)) return;
-  try { fs.writeFileSync(path.join(jobDir(task.id), 'final.json'), JSON.stringify({ status: task.status, text: describe(task) })); } catch { /* await falls back to the database */ }
+  try { fs.writeFileSync(path.join(jobDir(task.id), 'final.json'), JSON.stringify({ status: task.status, text: text ?? describe(task) })); } catch { /* await falls back to the database */ }
 }
 
 /** The command an agent runs in the background to be told when a task ends (no model calls while it waits). */
@@ -354,23 +355,42 @@ export const awaitCommand = (task) => `"${nodeBin()}" --disable-warning=Experime
  * alive. Exit code: 0 finished, 1 no such task, 124 --timeout passed (the task keeps running).
  */
 export async function awaitTask(id, { timeoutSec = null, log = () => {} } = {}) {
-  const beat = (Number(process.env.DUET_AWAIT_HEARTBEAT_SEC) || 60) * 1000;
+  const timeoutMs = timeoutSec === null ? Infinity : timeoutSec * 1000;
+  if (timeoutSec !== null && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error('--timeout must be a positive number of seconds.');
+  }
+  const heartbeat = Number(process.env.DUET_AWAIT_HEARTBEAT_SEC);
+  const beat = Number.isFinite(heartbeat) && heartbeat > 0 ? heartbeat * 1000 : 60000;
   const file = path.join(paths.jobsDir, id, 'final.json');
   const start = Date.now();
   let nextBeat = start + beat;
   for (;;) {
-    try { process.stdout.write(`${JSON.parse(fs.readFileSync(file, 'utf8')).text}\n`); return 0; } catch { /* not finished yet */ }
     try {
-      // When the database can be reached (not from inside a sandbox), it also notices a runner that died.
-      const t = refresh(hub().getTask(id));
+      const cached = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (TERMINAL.has(cached.status) && typeof cached.text === 'string' && cached.text) {
+        process.stdout.write(`${cached.text}\n`);
+        return 0;
+      }
+    } catch { /* not finished yet or the file is incomplete */ }
+    let t;
+    try {
+      // A sandbox may allow reading the result file but not opening SQLite.
+      t = refresh(hub().getTask(id));
       if (!t) { log(`No task ${id}.`); return 1; }
-      if (TERMINAL.has(t.status)) { writeFinal(t); continue; }
     } catch {
       if (!fs.existsSync(path.dirname(file))) { log(`No task ${id}.`); return 1; }
     }
-    if (timeoutSec && Date.now() - start > timeoutSec * 1000) { log(`[duet] ${id} is still running after ${timeoutSec}s; it goes on in the background.`); return 124; }
-    if (Date.now() >= nextBeat) { log(`[duet] ${Math.round((Date.now() - start) / 1000)}s: ${id} still running`); nextBeat += beat; }
-    await sleep(Math.min(2000, beat));
+    if (t && TERMINAL.has(t.status)) {
+      const text = describe(t);
+      writeFinal(t, text); // best effort: do not depend on being able to write the cache
+      process.stdout.write(`${text}\n`);
+      return 0;
+    }
+    const now = Date.now();
+    const remaining = timeoutMs - (now - start);
+    if (remaining <= 0) { log(`[duet] ${id} is still running after ${timeoutSec}s; it goes on in the background.`); return 124; }
+    if (now >= nextBeat) { log(`[duet] ${Math.round((now - start) / 1000)}s: ${id} still running`); nextBeat = now + beat; }
+    await sleep(Math.min(2000, beat, remaining));
   }
 }
 

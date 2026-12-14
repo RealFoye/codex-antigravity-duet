@@ -70,22 +70,23 @@ test('near a Codex limit, agents are stopped until the user agrees; the user is 
 });
 
 test('a check runs after the task, in the sandbox, and says PASSED or FAILED with the output', async () => {
-  const p = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Make the tests pass', check: 'node --test ok.test.mjs' })).id, 20);
+  // Keep the asserted TAP output stable across Node versions and terminal types.
+  const p = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Make the tests pass', check: 'node --test --test-reporter=tap ok.test.mjs' })).id, 20);
   assert.equal(p.status, 'done', p.error);
-  assert.match(p.result, /\[duet check\] `node --test ok\.test\.mjs` PASSED \(exit 0, [\d.]+s, in Codex's sandbox: no network, writes only in the folder\)/);
+  assert.match(p.result, /\[duet check\] `node --test --test-reporter=tap ok\.test\.mjs` PASSED \(exit 0, [\d.]+s, in Codex's sandbox: no network, writes only in the folder\)/);
   assert.match(p.result, /# pass 1/);
-  assert.match(tasks.describe(p), /Check: `node --test ok\.test\.mjs` PASSED/);
-  assert.match(p.result, /DEV<<[\s\S]*duet runs `node --test ok\.test\.mjs` to check the work/, 'Codex is told about the check');
+  assert.match(tasks.describe(p), /Check: `node --test --test-reporter=tap ok\.test\.mjs` PASSED/);
+  assert.match(p.result, /DEV<<[\s\S]*duet runs `node --test --test-reporter=tap ok\.test\.mjs` to check the work/, 'Codex is told about the check');
 
-  const b = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Fix it', check: 'node --test bad.test.mjs' })).id, 20);
+  const b = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Fix it', check: 'node --test --test-reporter=tap bad.test.mjs' })).id, 20);
   assert.equal(b.status, 'done', 'the work finished even though the check failed');
-  assert.match(b.result, /`node --test bad\.test\.mjs` FAILED \(exit 1/);
+  assert.match(b.result, /`node --test --test-reporter=tap bad\.test\.mjs` FAILED \(exit 1/);
   assert.match(b.result, /not ok 1 - broken/);
-  assert.match(tasks.describe(b), /Check: `node --test bad\.test\.mjs` FAILED/);
+  assert.match(tasks.describe(b), /Check: `node --test --test-reporter=tap bad\.test\.mjs` FAILED/);
 
   // Follow-ups run the same check again, unless told otherwise.
   const f = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: b.id, prompt: 'Try again' })).id, 20);
-  assert.match(f.result, /`node --test bad\.test\.mjs` FAILED/);
+  assert.match(f.result, /`node --test --test-reporter=tap bad\.test\.mjs` FAILED/);
   const g = await tasks.waitFor((await tasks.followUp({ from: 'antigravity', taskId: f.id, prompt: 'Drop it', check: '' })).id, 20);
   assert.doesNotMatch(g.result, /duet check/);
 });

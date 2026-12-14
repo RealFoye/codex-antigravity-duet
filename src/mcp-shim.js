@@ -15,7 +15,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-export const SHIM_VERSION = 1;
+export const SHIM_VERSION = 2;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'duet.js');
 export const serversDir = () => path.join(process.env.DUET_HOME || path.join(process.env.HOME || os.homedir(), '.duet'), 'servers');
@@ -41,8 +41,8 @@ function worker(args, input, timeoutMs) {
     } catch (e) { resolve({ error: e.message }); return; }
     let out = '';
     let err = '';
-    child.stdout.on('data', (c) => { out += c; });
-    child.stderr.on('data', (c) => { err = (err + c).slice(-4000); });
+    child.stdout.setEncoding('utf8').on('data', (c) => { out += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { err = (err + c).slice(-4000); });
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.on('error', (e) => { clearTimeout(timer); resolve({ error: e.message }); });
     child.on('close', (code) => {

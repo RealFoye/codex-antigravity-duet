@@ -85,7 +85,9 @@ node bin/duet.js sync --apply       # only after the user OKs that preview
 node bin/duet.js verify
 ```
 
-It starts duet exactly the way each app will (no model is called, no tokens are used) and ends with
+It starts duet as each selected app will and checks the tools for its peers. For example, an
+Antigravity + Claude Code setup should pass without installing Codex. No model is called and no
+tokens are used. It ends with
 `Result: PASS` or `Result: FAIL`. Each problem line has a `Fix:` line. Fix FAIL lines and run it again
 until it passes. WARN lines do not block; tell the user about them.
 
@@ -109,12 +111,10 @@ Tell them, briefly:
 
 - where duet is installed, and that `verify` passed (or what is left);
 - what changed in their config, and where the backup of `config.toml` is (`~/.duet/backups/`);
-- **what they must do now**: open a new Codex conversation, in Antigravity restart duet in its MCP
-  servers (or restart the app), and start a new Claude Code session, so each loads it. Claude Code asks once
-  before using duet's tools: choose to always allow;
-- **the first thing to try**: in Antigravity, say "Ask Codex what this project does" (or in Codex,
-  "Ask Antigravity to review this folder"). The first handoff lists the other side's models; they pick
-  one, and it is remembered;
+- **what they must do now**: give only the steps for the clients they chose. Open a new Codex
+  conversation or Claude Code session, or reload duet in Antigravity if `verify` requests it;
+- **the first thing to try**: use the example `verify` gave for the chosen pair, e.g. in Antigravity,
+  "Ask Claude Code what this project does". The first handoff lists the other side's models;
 - that after 5 rounds of back-and-forth the agents stop and ask them (`node bin/duet.js rounds <N>` changes it);
 - if Claude is set up: "Claude" can run in Claude Code (their Claude plan) or, from Codex, as a Claude model in
   Antigravity (Antigravity's quota); the first time, they choose. Claude Code sessions duet starts are not listed in

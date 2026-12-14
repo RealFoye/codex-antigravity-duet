@@ -1,5 +1,19 @@
 # Changelog / 更新日志
 
+## Unreleased / 待发布
+
+- **Keep the whole proposal.** Review and apply include commits made after isolation. An unknown base leaves the worktree intact. Scope checks use both sides of a rename and raw Unicode paths.
+- **Reliable waiting.** A broken result file no longer hides a stored result or causes a busy loop. Invalid timeouts are rejected. Applying or discarding a worktree refreshes the cached result in every round.
+- **Verify the selected agents.** Either Claude Code pairing works without the third client. First install no longer assumes Codex is present.
+- **Preserve UTF-8 across pipe chunks.** Restart old MCP servers once if `verify` requests it (shim 2).
+
+中文：
+
+- **保留隔离副本中的提交。** 审查和应用都包含已提交及后续未提交的改动。缺少原始基准时保留副本。范围检查识别中文文件名和重命名前后的路径。
+- **等待结果不再空转。** 缓存异常时可从数据库读取结果；无效超时参数会报错。应用或丢弃副本后，同一副本的各轮缓存都会刷新。
+- **只验证所选客户端。** 两种包含 Claude Code 的双端组合都无需第三个客户端。首次自动安装不再假定已装 Codex。
+- **修复长文本乱码。** 如 `verify` 提示仍在运行旧 MCP 服务，重启一次即可（shim 2）。
+
 ## 0.8.0 — 2026-12-11
 
 - **Waiting costs no tokens.** A task that is still running comes back with `duet await <id>`: the agent runs it in the background with its terminal tool and is told when the task ends, instead of calling `task_wait` (a model turn each time) over and over. `await` reads a result file, so it also works from inside an agent's sandbox.

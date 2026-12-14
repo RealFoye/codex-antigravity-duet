@@ -95,7 +95,7 @@ test('the duet server an app runs leaves a heartbeat, so verify can tell whether
   const beats = fs.readdirSync(path.join(HOME, '.duet', 'servers')).map((f) => JSON.parse(fs.readFileSync(path.join(HOME, '.duet', 'servers', f), 'utf8')));
   assert.equal(beats.length, 1);
   assert.equal(beats[0].side, 'codex');
-  assert.equal(beats[0].shim, 1);
+  assert.equal(beats[0].shim, 2);
   assert.ok(beats[0].served, 'it records which tool list it gave the app');
   assert.doesNotMatch(duet('verify').out, /WARN.*restart/);
 });

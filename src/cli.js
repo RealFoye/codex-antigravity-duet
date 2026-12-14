@@ -3,12 +3,12 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { AGENTS } from './hub.js';
 
-const HELP = `duet — connect Codex and Antigravity
+const HELP = `duet — connect Codex, Antigravity and Claude Code
 
 Bridge (each agent gets ask_<other> for the others set up here, plus task_wait, task_followup, send_message, ...)
   duet install [--agents codex,antigravity,claude]   Set duet up for any two of them, or all three
                                                      (default: what is set up already, or what is found here)
-  duet update [--check]                              Get the newest duet and use it (apps need no restart)
+  duet update [--check]                              Get the newest duet (verify flags any required restart)
   duet uninstall [--purge]                           Remove everything duet wrote (--purge: also tasks/messages)
   duet status                                        Check both sides
   duet verify                                        Self-check: start duet the way each app will, report PASS / FAIL
@@ -151,14 +151,18 @@ export async function main(argv) {
       const moved = migrateFromCxag();
       const agents = values.agents ? values.agents.split(',').map((a) => a.trim().toLowerCase()).filter(Boolean)
         : values['codex-only'] ? ['codex'] : values['antigravity-only'] ? ['antigravity'] : null;
-      install({ agents });
-      const { agyInstalled, AGY_INSTALL } = await import('./agy.js');
-      const { findApp } = await import('./ag-app.js');
-      console.log('\nDone. Open a new Codex conversation to pick up the duet tools.');
-      console.log(moved
-        ? 'In Antigravity, restart its MCP servers (or the app), so it stops the old cxag server and starts duet.'
-        : 'Antigravity loads the plugin by itself. Later updates (node bin/duet.js update) need no restart.');
-      if (!agyInstalled() && !findApp()) console.log(`\nTasks for Antigravity run in the Antigravity app; open it. (Or install its CLI as a fallback for when the app is closed:\n  ${AGY_INSTALL}\n  agy)`);
+      const { bridge } = install({ agents });
+      console.log('\nDone.');
+      if (bridge.codex) console.log('Open a new Codex conversation to pick up the duet tools.');
+      if (bridge.claude) console.log('Start a new Claude Code session to pick up the duet tools.');
+      if (bridge.antigravity) {
+        const { agyInstalled, AGY_INSTALL } = await import('./agy.js');
+        const { findApp } = await import('./ag-app.js');
+        console.log(moved
+          ? 'In Antigravity, restart its MCP servers (or the app), so it stops the old cxag server and starts duet.'
+          : 'Antigravity loads the plugin by itself.');
+        if (!agyInstalled() && !findApp()) console.log(`\nTasks for Antigravity run in the Antigravity app; open it. (Or install its CLI as a fallback for when the app is closed:\n  ${AGY_INSTALL}\n  agy)`);
+      }
       return;
     }
 
@@ -250,7 +254,7 @@ export async function main(argv) {
       const { values, positionals } = opt({ timeout: { type: 'string' } });
       if (!positionals[0]) die('Usage: duet await <task-id> [--timeout SECS]');
       const { awaitTask } = await import('./tasks.js');
-      process.exitCode = await awaitTask(positionals[0], { timeoutSec: values.timeout ? Number(values.timeout) : null, log: (s) => process.stderr.write(`${s}\n`) });
+      process.exitCode = await awaitTask(positionals[0], { timeoutSec: values.timeout === undefined ? null : Number(values.timeout), log: (s) => process.stderr.write(`${s}\n`) });
       return;
     }
 

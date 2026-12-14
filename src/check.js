@@ -78,8 +78,8 @@ export async function runCheck(command, dir) {
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', ...argv], { cwd: dir, env });
     const add = (c) => { out = (out + c).slice(-20000); };
-    child.stdout.on('data', add);
-    child.stderr.on('data', add);
+    child.stdout.setEncoding('utf8').on('data', add);
+    child.stderr.setEncoding('utf8').on('data', add);
     const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: null, output: out, timedOut: true }); }, TIMEOUT_MS());
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, output: `${out}\n${e.message}` }); });
     child.on('close', (c) => { clearTimeout(timer); resolve({ code: c, output: out }); });

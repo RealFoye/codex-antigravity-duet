@@ -2,7 +2,7 @@
 // Everything here is regenerated from state.json, so re-running is always safe.
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir, nodeBin, CLI_PATH } from './paths.js';
+import { paths, ensureDir, nodeBin, CLI_PATH, codexBin, which } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
 import { spawnSync } from 'node:child_process';
@@ -305,7 +305,9 @@ export function render(state, log = console.log) {
 
 /** The agents found on this machine, for a first install without --agents. */
 export function detectAgents() {
-  const found = ['codex'];
+  const found = [];
+  const bin = codexBin();
+  if (bin.includes(path.sep) ? fs.existsSync(bin) : which(bin)) found.push('codex');
   if (agyInstalled() || fs.existsSync('/Applications/Antigravity.app') || fs.existsSync(paths.agDaemonDir)) found.push('antigravity');
   if (claudeInstalled()) found.push('claude');
   return found;

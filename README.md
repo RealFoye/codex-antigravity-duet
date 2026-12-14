@@ -104,13 +104,13 @@ Running `install` again keeps your choice; `--agents` changes it. For each agent
 node bin/duet.js verify
 ```
 
-It starts duet exactly the way Codex and Antigravity will (no model is called, no tokens are used) and ends with `Result: PASS` or `Result: FAIL`, with a fix for each problem. Then open a new Codex conversation, and you are set. `node bin/duet.js status` shows the current state at any time.
+It starts duet for each configured app and checks its handoff tools without calling a model or spending tokens. Look for `Result: PASS` or follow each `Fix:` line. The next steps use only the apps you chose. `node bin/duet.js status` shows the current state at any time.
 
 To use the `duet` command from any folder, run `npm link`.
 
 ## Update
 
-One command, and no restarts:
+One command. Most updates need no restart:
 
 ```bash
 node bin/duet.js update --check   # is there a new version, and what does it bring?
@@ -119,7 +119,7 @@ node bin/duet.js update           # get it: git pull, npm ci if needed, install,
 
 The duet server that each app keeps running only passes calls on: every call runs in a fresh process with the code on disk, so after `update` the apps use the new version from their next duet call. When duet's tools themselves change, it also tells the apps to reload their tool list. A restart is needed only when the small part that stays running changes; `verify` says so when it does. A copy with local changes is not updated automatically (`update` says what to do).
 
-Versions before 0.7 had no such part, so they need one last restart after updating: restart duet in Antigravity's MCP servers (or the app), open a new Codex conversation.
+The UTF-8 fix changes the part that stays running (shim 2). If `verify` reports an old server, restart duet once in the affected app: open a new Codex conversation or Claude Code session, or restart duet in Antigravity's MCP servers.
 
 **Upgrading from cxag**: this project used to be called cxag. After updating, run `node bin/duet.js install` once as usual. It will:
 
@@ -186,6 +186,7 @@ Antigravity reviews the diff
 ```
 
 - The isolated copy is a `git worktree` of the project's current commit (HEAD), in `~/.duet/jobs/<task_id>/worktree`. Your uncommitted changes are not in it, and nothing overwrites them.
+- Review and apply compare against the commit at isolation, so the proposal includes commits made in the worktree and any later edits. Only the file changes are applied, not the commit history. If the original commit is unknown, duet keeps the worktree for manual review.
 - Before applying, duet checks that the patch applies cleanly; if you changed the same lines meanwhile, it refuses and keeps the worktree so you can decide.
 - Folders that are not git repositories cannot use isolate mode, and in direct-edit mode there is no diff to show, only the other agent's account.
 - It works the other way round too: in Codex, say "have Antigravity write it, you review".
@@ -215,9 +216,10 @@ Antigravity reviews the diff
 ### Waiting, limits and scope
 
 - **Waiting costs no tokens if the agent waits in the background.** Every `task_wait` call is a model turn that sends the whole conversation again. So a task that is still running comes back with a command, `node …/bin/duet.js await <task id>`: the agent runs it in the background with its terminal tool (Antigravity and Claude Code tell the agent when a background command ends) and makes no model calls until the task is done. `await` prints a short "still running" line every minute and the result at the end. Without background commands, `task_wait` with a long wait is the fallback (Codex waits up to 10 minutes per call).
+- `duet await <id> --timeout 30` waits up to 30 seconds, then exits with code 124 without cancelling the task. Use a positive number of seconds or omit the timeout. If the result file cannot be written, `await` can still print the finished task from the local database when accessible.
 - **Limits on every task.** A task stops by itself after 60 minutes (`timeout_minutes` changes it per task, `DUET_TASK_TIMEOUT_MIN` for all), after 20 minutes with no activity (`DUET_IDLE_TIMEOUT_MIN`), or when it runs the same command 8 times (`DUET_REPEAT_LIMIT`), which usually means going in circles. What it did so far is kept, and `task_followup` continues the same session.
 - **No stopping to ask.** The agent that does the work is told that nobody can answer questions while it works: make a reasonable choice, finish, and explain it in the report. If an answer still ends with a question, the result says so, so the agent who handed it over can ask the user or reply.
-- **Allowed paths.** `allowed_paths` (e.g. `["src/editor", "test/*.test.ts"]`) tells the other agent which files it may change, and the result lists any file changed outside them. It is a check after the fact, not a lock; for a hard boundary use `isolate: true` and review the diff.
+- **Allowed paths.** `allowed_paths` (e.g. `["src/editor", "test/*.test.ts"]`) tells the other agent which files it may change, and the result lists any file changed outside them. Both the old and new paths of a rename are checked, including Unicode filenames. It is a check after the fact, not a lock; for a hard boundary use `isolate: true` and review the diff.
 
 ## Command line
 
@@ -233,7 +235,7 @@ duet cancel <id>
 duet rounds [N]                Show / set the rounds per conversation (default 5)
 duet checks [allow|remove "…"] Commands a check may use
 duet verify                    Self-check: PASS / FAIL, with a fix for each problem
-duet update [--check]          Get the newest duet; apps use it without a restart
+duet update [--check]          Get the newest duet; verify flags any needed restart
 duet status                    Both sides' current state
 duet send --to codex "note"
 duet inbox --as antigravity
