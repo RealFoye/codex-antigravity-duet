@@ -177,7 +177,7 @@ test('when the chosen Antigravity model has no quota left, the agent is told the
     const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Look' })).id, 20);
     assert.equal(d.status, 'done', d.error);
     assert.match(d.result, /model=M_A_LOW/);
-    assert.match(tasks.describe(d), /Model switch: Antigravity's quota for Model A \(High\) is used up \(resets \d\d:\d\d\), so this task uses the fallback model the user chose: Model A \(Low\)/);
+    assert.match(tasks.describe(d), /Model switch: Antigravity's quota for Model A \(High\) is used up \(resets (\d{4}-\d\d-\d\d )?\d\d:\d\d\), so this task uses the fallback model the user chose: Model A \(Low\)/);
     assert.match(models.describeChoice('antigravity'), /fallback when its quota is used up: (agy-)?model-a-low/);
   } finally {
     await setQuota('M_A_HIGH', 1);
@@ -186,10 +186,14 @@ test('when the chosen Antigravity model has no quota left, the agent is told the
 });
 
 test('a model whose quota runs out mid-task is named in the error, with what the user can do', async () => {
-  const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Work EXHAUST' })).id, 20);
-  assert.equal(d.status, 'failed');
-  assert.match(d.error, /Antigravity's quota for Model A \(High\) ran out; it resets at \d\d:\d\d[\s\S]*resume_after_reset/);
-  await setQuota('M_A_HIGH', 1);
+  try {
+    const d = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'Work EXHAUST' })).id, 20);
+    assert.equal(d.status, 'failed');
+    // Late in the day the reset falls on the next day and carries its date.
+    assert.match(d.error, /Antigravity's quota for Model A \(High\) ran out; it resets at (\d{4}-\d\d-\d\d )?\d\d:\d\d[\s\S]*resume_after_reset/);
+  } finally {
+    await setQuota('M_A_HIGH', 1); // a failure here must not leave the quota used up for the tests after it
+  }
 });
 
 test('without Claude Code, Codex asks "Claude" as a Claude model in Antigravity, on Antigravity\'s quota', async () => {

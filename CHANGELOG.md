@@ -1,12 +1,13 @@
 # Changelog / 更新日志
 
-## Unreleased / 待发布
+## 0.8.1 — 2026-12-15
 
 - **[Offline review demo](docs/DEMO.md).** Run `node scripts/demo.mjs` to try two rounds and apply only the accepted revision in a temporary Git repo. The bilingual READMEs now include a 30-second replay and explain when a conversation appears in the desktop app. The demo uses real MCP and Git with a scripted worker.
 - **Keep the whole proposal.** Review and apply include commits made after isolation. An unknown base leaves the worktree intact. Scope checks use both sides of a rename and raw Unicode paths.
 - **Reliable waiting.** A broken result file no longer hides a stored result or causes a busy loop. Invalid timeouts are rejected. Applying or discarding a worktree refreshes the cached result in every round.
 - **Verify the selected agents.** Either Claude Code pairing works without the third client. First install no longer assumes Codex is present.
 - **Preserve UTF-8 across pipe chunks.** Restart old MCP servers once if `verify` requests it (shim 2).
+- **Tests pass late in the evening too.** Two Antigravity quota tests expected the reset on the same day; after 10 PM it falls on the next day and carries its date. One failing test no longer leaves the quota used up for the tests after it.
 
 中文：
 
@@ -15,6 +16,7 @@
 - **等待结果不再空转。** 缓存异常时可从数据库读取结果；无效超时参数会报错。应用或丢弃副本后，同一副本的各轮缓存都会刷新。
 - **只验证所选客户端。** 两种包含 Claude Code 的双端组合都无需第三个客户端。首次自动安装不再假定已装 Codex。
 - **修复长文本乱码。** 如 `verify` 提示仍在运行旧 MCP 服务，重启一次即可（shim 2）。
+- **晚上跑测试也能通过。** 两个 Antigravity 额度测试默认额度在当天恢复，晚上 10 点以后恢复时间会带上第二天的日期而失败；现在允许带日期。一个测试失败也不会再让后面的测试跟着失败。
 
 ## 0.8.0 — 2026-12-11
 

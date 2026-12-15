@@ -14,7 +14,7 @@ import { findApp, appModels } from './ag-app.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice, claudeRoutes } from './models.js';
 
-export const VERSION = '0.8.0';
+export const VERSION = '0.8.1';
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
 export const setModelTool = (peer) => `set_${peer}_model`;

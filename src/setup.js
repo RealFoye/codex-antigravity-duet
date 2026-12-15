@@ -224,7 +224,7 @@ function renderAntigravity(state, log) {
   fs.writeFileSync(path.join(tmp, 'plugin.json'), JSON.stringify({
     name: 'duet',
     displayName: 'Codex bridge (duet)',
-    version: '0.8.0',
+    version: '0.8.1',
     description: 'Delegate tasks to and from OpenAI Codex, share a mailbox, and use MCP servers, skills and rules synced from Codex.',
   }, null, 2) + '\n');
 

@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
 
-# Duet
+# Duet：Codex、Antigravity 和 Claude Code 之间的桥
 
 **先看另一个编程助手改了什么，再决定要不要用。** Duet 通过本地 MCP 服务连接 Codex、Antigravity 和 Claude Code。开启 `isolate: true`，让对方在独立的 Git 工作副本里改代码。看过 diff 后，可以打回重做，满意了再应用。
 

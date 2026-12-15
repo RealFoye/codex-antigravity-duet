@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml/badge.svg)](https://github.com/RealFoye/codex-antigravity-duet/actions/workflows/test.yml)
 
-# Duet
+# Duet: a Codex–Antigravity–Claude Code bridge
 
 **Review a coding agent’s patch before it touches your checkout.** Duet connects Codex, Antigravity and Claude Code through a local MCP server. Use `isolate: true` to get a diff from a separate Git worktree, ask for changes, then apply the revision you want.
 
