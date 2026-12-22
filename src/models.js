@@ -8,10 +8,16 @@ import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin } from './agy.js';
 import { slugOfLabel } from './ag-app.js';
+import { PRETTY as pretty, claudeInstalled, installedAgents } from './agents.js';
+import {
+  resolveClaudePolicy,
+  antigravityClaudeAllowed,
+  isClaudeModelName,
+  assertAntigravityModelAllowed,
+} from './claude-policy.js';
 
 const TTL_MS = 6 * 3600 * 1000;
 export const AGY_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-import { PRETTY as pretty, claudeInstalled, installedAgents } from './agents.js';
 
 let lastListError = null;
 
@@ -74,12 +80,8 @@ export function codexModels(bin = codexBin()) {
 /** Slugs only, for quick membership checks. */
 export const codexCatalog = (bin) => codexModels(bin)?.map((m) => m.slug) || null;
 
-/**
- * Antigravity models from `agy models` ("slug<TAB>Display name" lines). The display names
- * are the Antigravity app's model labels, which is how a pick maps onto the app.
- * Without agy, the app's own list (cached when a task last ran in the app). Null if unknown.
- */
-export function agyModels() {
+/** Raw Antigravity models before policy filtering. */
+function rawAgyModels() {
   const bin = agyBin();
   if (fs.existsSync(bin)) {
     const models = cached('agy-models.json', bin, () => {
@@ -97,6 +99,18 @@ export function agyModels() {
   } catch { return null; }
 }
 
+/**
+ * Antigravity models from `agy models` (or the app's cached list).
+ * When Antigravity Claude models are disallowed by policy (e.g. Cage mode or off),
+ * Claude models are filtered out so Antigravity only offers non-Claude models.
+ */
+export function agyModels({ includeDisallowed = false } = {}) {
+  const list = rawAgyModels();
+  if (!list) return null;
+  if (includeDisallowed || antigravityClaudeAllowed()) return list;
+  return list.filter((m) => !isClaudeModelName(m.slug) && !isClaudeModelName(m.name));
+}
+
 // Claude Code takes an alias for the latest model of each kind (or a full model name).
 export const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const CLAUDE_CODE_MODELS = [
@@ -106,20 +120,44 @@ export const CLAUDE_CODE_MODELS = [
   { slug: 'haiku', name: 'Claude Haiku 5.5', description: 'Fast and light, for simple tasks.' },
 ].map((m) => ({ ...m, efforts: CLAUDE_EFFORTS, defaultEffort: null }));
 
-/** Claude models offered inside Antigravity (they use Antigravity's quota). */
-export const agClaudeModels = () => (agyModels() || []).filter((m) => /claude/i.test(`${m.slug} ${m.name}`));
+/** Claude models offered inside Antigravity (independent provider; empty when disallowed). */
+export const agClaudeModels = () => (antigravityClaudeAllowed() ? (rawAgyModels() || []).filter((m) => isClaudeModelName(`${m.slug} ${m.name}`)) : []);
 
 export const modelsFor = (agent) => (agent === 'codex' ? codexModels() : agent === 'claude' ? [...CLAUDE_CODE_MODELS, ...agClaudeModels()] : agyModels());
 
 /**
- * Where "Claude" can run for `me`: in Claude Code (the user's Claude plan) and/or as a Claude
- * model inside Antigravity (Antigravity's quota; only from Codex, since Antigravity cannot hand
- * work to itself). `chosen` is the user's pick, or the only route there is.
+ * Where "Claude" can run for `me`, governed by the user's Claude runtime policy:
+ * - runtime = 'cage': strictly Cage Claude Code (`chosen: 'cage'`), never native, never Antigravity.
+ * - runtime = 'off': disabled (`chosen: null`), never native, never Cage, never Antigravity.
+ * - runtime = 'native' (or unconfigured native-only): native Claude Code and optionally
+ *   Antigravity as an independent provider (only from Codex, when allowed).
  */
-export function claudeRoutes(me, { code = claudeInstalled(), ag = me === 'codex' && installedAgents().includes('antigravity') } = {}) {
+export function claudeRoutes(me, overrides = {}) {
+  const policy = resolveClaudePolicy();
+  if (policy.corrupt) {
+    return { runtime: 'off', code: false, cage: false, ag: false, chosen: null, error: policy.corrupt, needsChoice: false };
+  }
+  if (policy.effectiveRuntime === 'off') {
+    return { runtime: 'off', code: false, cage: false, ag: false, chosen: null, error: null, needsChoice: false };
+  }
+  if (policy.effectiveRuntime === 'cage') {
+    return { runtime: 'cage', code: false, cage: true, ag: false, chosen: 'cage', error: null, needsChoice: false };
+  }
+  if (policy.ambiguous) {
+    return { runtime: null, code: false, cage: false, ag: false, chosen: null, error: policy.ambiguousReason, needsChoice: true };
+  }
+
+  const code = overrides.code !== undefined ? overrides.code : claudeInstalled();
+  const agAllowed = antigravityClaudeAllowed();
+  const ag = overrides.ag !== undefined
+    ? (overrides.ag && agAllowed)
+    : (me === 'codex' && agAllowed && installedAgents().includes('antigravity'));
   const via = getChoice('claude')?.via;
-  const chosen = !code && ag ? 'antigravity' : code && !ag ? 'claude-code' : (via === 'antigravity' && ag ? 'antigravity' : 'claude-code');
-  return { code, ag, chosen };
+  let chosen = null;
+  if (!code && ag) chosen = 'antigravity';
+  else if (code && !ag) chosen = 'claude-code';
+  else if (code && ag) chosen = via === 'antigravity' ? 'antigravity' : 'claude-code';
+  return { runtime: 'native', code, cage: false, ag, chosen, error: null, needsChoice: false };
 }
 
 // ---- the user's choice ----------------------------------------------------------
@@ -135,18 +173,53 @@ export function getChoice(agent) {
  */
 export function setChoice(agent, { model, effort, fallback, via, me }) {
   const norm = (v) => (v && v !== 'default' ? v : null);
-  const choice = { model: norm(resolveModel(agent, model)), effort: norm(effort) };
-  if (agent === 'claude') {
-    // A Claude model from Antigravity's list means "run Claude inside Antigravity".
-    const inAg = agClaudeModels().some((m) => m.slug === choice.model);
-    const routes = claudeRoutes(me || 'codex');
-    choice.via = via || (inAg ? 'antigravity' : 'claude-code');
-    if (choice.via === 'antigravity' && !routes.ag) throw new Error('Claude inside Antigravity can only be used from Codex, with Antigravity set up.');
-    if (choice.via === 'claude-code' && !routes.code) throw new Error('Claude Code is not installed here; choose one of the Claude models in Antigravity instead.');
+  const policy = resolveClaudePolicy();
+
+  if (agent === 'antigravity') {
+    const resolvedModel = norm(resolveModel('antigravity', model));
+    if (resolvedModel) assertAntigravityModelAllowed(resolvedModel);
+    if (model && model !== 'default') assertAntigravityModelAllowed(model);
   }
+
+  const choice = { model: norm(resolveModel(agent, model)), effort: norm(effort) };
+
+  if (agent === 'claude') {
+    if (policy.corrupt) throw new Error(`Cannot configure Claude model while duet configuration is corrupted: ${policy.corrupt}`);
+    if (policy.effectiveRuntime === 'off') throw new Error('Claude is disabled (claudeCode.runtime = off). Enable it with `node bin/duet.js claude-runtime native|cage` first.');
+    if (policy.ambiguous) throw new Error(policy.ambiguousReason);
+
+    const routes = claudeRoutes(me || 'codex');
+    const normVia = via === 'native' ? 'claude-code' : via;
+
+    if (routes.runtime === 'cage') {
+      if (normVia === 'antigravity') throw new Error('Antigravity Claude models are disabled because Claude Code runtime is set to "cage".');
+      if (normVia === 'claude-code') throw new Error('Native Claude Code is disabled because Claude Code runtime is set to "cage".');
+      // Reject picking an Antigravity-only Claude variant slug/name when in Cage mode.
+      const rawAg = (rawAgyModels() || []).some((m) => m.slug === choice.model && !CLAUDE_CODE_MODELS.some((c) => c.slug === choice.model));
+      if (rawAg) throw new Error(`"${choice.model}" is an Antigravity model, which cannot be used in Cage mode. Choose a Claude Code model: ${CLAUDE_CODE_MODELS.map((m) => m.slug).join(', ')}, or "default".`);
+      choice.via = 'cage';
+    } else {
+      if (normVia === 'cage') throw new Error('Cage runtime is not selected. Switch first with `node bin/duet.js claude-runtime cage`.');
+      const inAg = agClaudeModels().some((m) => m.slug === choice.model);
+      choice.via = normVia || (inAg ? 'antigravity' : 'claude-code');
+      if (choice.via === 'antigravity' && !routes.ag) {
+        throw new Error(antigravityClaudeAllowed()
+          ? 'Claude inside Antigravity can only be used from Codex, with Antigravity set up.'
+          : 'Claude inside Antigravity is disabled by your current Claude settings.');
+      }
+      if (choice.via === 'claude-code' && !routes.code) {
+        throw new Error(routes.ag
+          ? 'Claude Code is not installed here; choose one of the Claude models in Antigravity instead.'
+          : 'Native Claude Code is not installed here.');
+      }
+    }
+  }
+
   validate(agent, choice);
   const prev = getChoice(agent);
   let fb = fallback === undefined ? prev?.fallback || null : (fallback && fallback !== 'none' ? resolveModel(agent, fallback) : null);
+  if (agent === 'antigravity' && fb) assertAntigravityModelAllowed(fb);
+  if (agent === 'antigravity' && fallback && fallback !== 'none') assertAntigravityModelAllowed(fallback);
   if (fb) validate(agent, { model: fb, via: choice.via });
   hub().setPref(`model.${agent}`, { ...choice, ...(fb ? { fallback: fb } : {}), chosen_at: new Date().toISOString() });
   return { ...choice, fallback: fb };
@@ -155,14 +228,18 @@ export function setChoice(agent, { model, effort, fallback, via, me }) {
 /** Throw a helpful error if this model/effort is not available on that side. */
 export function validate(agent, { model, effort, via }) {
   if (agent === 'claude') {
-    // Claude Code also takes full model names (claude-…); Antigravity's Claude models are checked against its list.
-    if (via === 'antigravity') return validate('antigravity', { model, effort });
+    // Antigravity's Claude models are checked against Antigravity's list (only when allowed).
+    if (via === 'antigravity') {
+      if (!antigravityClaudeAllowed()) throw new Error('Claude models inside Antigravity are disabled by your current Claude settings.');
+      return validate('antigravity', { model, effort });
+    }
     if (model && !CLAUDE_CODE_MODELS.some((m) => m.slug === model) && !/^claude-/.test(model)) {
       throw new Error(`Claude Code model "${model}" is not known. Use ${CLAUDE_CODE_MODELS.map((m) => m.slug).join(', ')} or a full model name (claude-…).`);
     }
     if (effort && !CLAUDE_EFFORTS.includes(effort)) throw new Error(`Thinking level "${effort}" is not available. Choose one of: ${CLAUDE_EFFORTS.join(', ')}.`);
     return;
   }
+  if (agent === 'antigravity' && model) assertAntigravityModelAllowed(model);
   const models = modelsFor(agent);
   const found = model && models?.find((m) => m.slug === model);
   if (model && models?.length && !found) {
@@ -180,14 +257,34 @@ export function validate(agent, { model, effort, via }) {
 }
 
 export function describeChoice(agent, choice = getChoice(agent)) {
-  if (!choice) return 'not chosen yet';
   if (agent === 'claude') {
-    const where = choice.via === 'antigravity' ? 'in Antigravity, on its quota' : 'in Claude Code, on the Claude plan';
+    const policy = resolveClaudePolicy();
+    if (policy.effectiveRuntime === 'off') return 'disabled (claudeCode.runtime = off)';
+    if (!choice) return 'not chosen yet';
+    if (policy.effectiveRuntime === 'cage') {
+      if (choice.via === 'antigravity') return 'not chosen for Cage yet (previous preference was Antigravity Claude, which is blocked in Cage mode)';
+      return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''} (in Cage Claude Code, isolated Linux environment)${choice.fallback ? `; fallback: ${choice.fallback}` : ''}`;
+    }
+    const where = choice.via === 'antigravity'
+      ? 'in Antigravity, on its quota'
+      : 'in Claude Code, on the Claude plan';
     return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''} (${where})${choice.fallback ? `; fallback: ${choice.fallback}` : ''}`;
   }
+  if (!choice) return 'not chosen yet';
   if (agent === 'codex' && !choice.model) {
     const cfg = readCodexConfig().data || {};
     return `default (${cfg.model || 'Codex default'}${choice.effort || cfg.model_reasoning_effort ? `, thinking ${choice.effort || cfg.model_reasoning_effort}` : ''})`;
+  }
+  if (agent === 'antigravity' && !antigravityClaudeAllowed()) {
+    const modelPart = isClaudeModelName(choice.model)
+      ? 'blocked (previous Claude model is disabled by policy; pick a non-Claude model)'
+      : `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''}`;
+    const fbPart = choice.fallback
+      ? (isClaudeModelName(choice.fallback)
+        ? '; previous fallback disabled by Claude policy'
+        : `; fallback when its quota is used up: ${choice.fallback}`)
+      : '';
+    return `${modelPart}${fbPart}`;
   }
   return `${choice.model || 'default'}${choice.effort ? `, thinking ${choice.effort}` : ''}${choice.fallback ? `; fallback when its quota is used up: ${choice.fallback}` : ''}`;
 }
@@ -232,8 +329,15 @@ const COST_NOTE = [
 ];
 
 function formatClaudeOptions(me) {
-  const { code, ag } = claudeRoutes(me);
+  const { runtime, code, cage, ag, error } = claudeRoutes(me);
+  if (error) return `Claude models unavailable: ${error}`;
+  if (runtime === 'off') return 'Claude is currently disabled (claudeCode.runtime = off). Enable it with `node bin/duet.js claude-runtime native|cage`.';
   const lines = [`Claude models (current choice: ${describeChoice('claude')}):`];
+  if (cage) {
+    lines.push('  In Cage Claude Code (isolated Linux environment — uses your Cage Claude account):');
+    for (const m of CLAUDE_CODE_MODELS) lines.push(`  - ${m.slug} (${m.name}): ${m.description}`);
+    lines.push(`      thinking levels: ${CLAUDE_EFFORTS.join(', ')}`);
+  }
   if (code) {
     lines.push('  In Claude Code — uses the user\'s Claude plan:');
     for (const m of CLAUDE_CODE_MODELS) lines.push(`  - ${m.slug} (${m.name}): ${m.description}`);
@@ -243,9 +347,10 @@ function formatClaudeOptions(me) {
     const quota = agQuotaByLabel();
     const list = agClaudeModels();
     lines.push(`  In Antigravity — uses Antigravity's quota, not the Claude plan${list.length ? ':' : ' (no Claude models listed right now)'}`);
+    lines.push('    (independent provider; separate from native/Cage Claude Code)');
     for (const m of list) lines.push(`  - ${m.slug} (${m.name})${quotaLeft(quota[m.name])}`);
   }
-  if (code && ag) lines.push('  Ask the user which to use: their Claude plan (Claude Code) or Antigravity\'s quota. The choice is remembered; set_claude_model changes it.');
-  lines.push('  Or "default" for Claude Code\'s own default.', '', ...COST_NOTE);
+  if (code && ag) lines.push('  Ask the user which provider to use: their Claude plan (Claude Code) or Antigravity\'s quota (independent provider). The choice is remembered; set_claude_model changes it.');
+  lines.push(`  Or "default" for ${cage ? 'Cage Claude Code\'s' : 'Claude Code\'s'} own default.`, '', ...COST_NOTE);
   return lines.join('\n');
 }

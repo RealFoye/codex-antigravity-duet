@@ -21,6 +21,8 @@ before(async () => {
   process.env.HOME = HOME;
   process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
   process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+  process.env.DUET_CLAUDE_BIN = path.join(HOME, 'no-claude');
+  process.env.DUET_CAGE_BIN = path.join(HOME, 'no-cage');
   delete process.env.CODEX_HOME;
   delete process.env.DUET_DELEGATED;
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
@@ -138,4 +140,18 @@ test('an isolated task whose worktree is missing refuses to run in the project f
   const task = { id: 't_x', cwd: REPO, options: { allow_edits: true }, meta: { worktree: { root: REPO, path: '/nonexistent/wt', cwd: '/nonexistent/wt' } } };
   assert.throws(() => workDir(task), /refusing to run in the project folder/);
   assert.throws(() => workDir({ ...task, meta: { worktree: { ...task.meta.worktree, closed: 'applied' } } }), /already applied/);
+});
+
+test('isolate: true toward Cage Claude is explicitly refused without downgrading to allow_edits', async () => {
+  const { loadState, saveState } = await import('../src/state.js');
+  const prev = loadState();
+  try {
+    saveState({ ...prev, bridge: { ...prev.bridge, claude: true }, claudeCode: { ...prev.claudeCode, runtime: 'cage', source: 'explicit', allowAntigravityClaude: false } });
+    await assert.rejects(
+      tasks.delegate({ from: 'codex', to: 'claude', cwd: REPO, isolate: true, prompt: 'Edit in Cage' }),
+      /Isolated git worktrees.*not yet enabled for Cage[\s\S]*Refusing to silently downgrade/,
+    );
+  } finally {
+    saveState(prev);
+  }
 });

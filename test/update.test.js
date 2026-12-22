@@ -29,6 +29,7 @@ const env = {
   DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_CLAUDE_BIN: path.join(TMP, 'no-claude'),
+  DUET_CAGE_BIN: path.join(TMP, 'no-cage'),
   DUET_AG_DAEMON_DIR: path.join(TMP, 'no-app'),
   DUET_SKIP_SERVER_CHECK: '1',
 };
@@ -95,7 +96,7 @@ test('the duet server an app runs leaves a heartbeat, so verify can tell whether
   const beats = fs.readdirSync(path.join(HOME, '.duet', 'servers')).map((f) => JSON.parse(fs.readFileSync(path.join(HOME, '.duet', 'servers', f), 'utf8')));
   assert.equal(beats.length, 1);
   assert.equal(beats[0].side, 'codex');
-  assert.equal(beats[0].shim, 2);
+  assert.equal(beats[0].shim, 3);
   assert.ok(beats[0].served, 'it records which tool list it gave the app');
   assert.doesNotMatch(duet('verify').out, /WARN.*restart/);
 });

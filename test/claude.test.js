@@ -20,6 +20,7 @@ const env = {
   DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_CLAUDE_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs'),
+  DUET_CAGE_BIN: path.join(HOME, 'no-cage'),
   DUET_AG_DAEMON_DIR: path.join(HOME, 'no-app'),
   DUET_SKIP_SERVER_CHECK: '1',
 };
@@ -55,7 +56,7 @@ after(() => fs.rmSync(HOME, { recursive: true, force: true }));
 test('install sets duet up for the agents chosen, adding it to Claude Code without touching CLAUDE.md', async () => {
   fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.claude', 'CLAUDE.md'), '# my rules\n');
-  const { out, code } = run('install', '--agents', 'codex,antigravity,claude');
+  const { out, code } = run('install', '--agents', 'codex,antigravity,claude', '--claude-runtime', 'native');
   assert.equal(code, 0, out);
   assert.match(out, /Setting duet up for: Codex, Antigravity, Claude/);
   assert.match(out, /Claude Code: duet MCP server added \(user scope, in ~\/\.claude\.json; your CLAUDE\.md is not touched\)/);
@@ -142,6 +143,16 @@ test('Claude\'s plan limits: stopped mid-task at the threshold, and before start
   assert.ok(w.options.start_at > Date.now() + 3600 * 1000);
   tasks.cancel(w.id);
   hub.setPref('quota.claude', null);
+});
+
+test('claude-runtime reports native mode and status --no-probe skips CLI execution', () => {
+  const rt = run('claude-runtime');
+  assert.equal(rt.code, 0, rt.out);
+  assert.match(rt.out, /Claude Code runtime: native/);
+  const np = run('status', '--no-probe');
+  assert.equal(np.code, 0, np.out);
+  assert.match(np.out, /Runtime selected: native Claude Code/);
+  assert.match(np.out, /not probed \(--no-probe/);
 });
 
 test('uninstall takes duet out of Claude Code too', () => {

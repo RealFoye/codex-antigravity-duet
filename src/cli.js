@@ -1,16 +1,21 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { AGENTS } from './hub.js';
 
 const HELP = `duet — connect Codex, Antigravity and Claude Code
 
 Bridge (each agent gets ask_<other> for the others set up here, plus task_wait, task_followup, send_message, ...)
-  duet install [--agents codex,antigravity,claude]   Set duet up for any two of them, or all three
-                                                     (default: what is set up already, or what is found here)
+  duet install [--agents codex,antigravity,claude] [--claude-runtime native|cage|off] [--cage-account NAME] [--yes]
+                                                     Set duet up for any two of them, or all three
+  duet claude-runtime [native|cage|off] [--cage-account NAME] [--cage-profile FILE] [--allow-antigravity-claude|--no-antigravity-claude] [--yes] [--force]
+                                                     Inspect or change where Claude Code runs (native host, Cage, or off)
+  duet cage-plugin <preview|install|remove> [--profile FILE] [--yes]
+                                                     Preview, install, or remove the restricted Cage 0.2.8 host plugin
   duet update [--check]                              Get the newest duet (verify flags any required restart)
   duet uninstall [--purge]                           Remove everything duet wrote (--purge: also tasks/messages)
-  duet status                                        Check both sides
+  duet status [--no-probe]                           Check all sides (--no-probe skips external CLI / app checks)
   duet verify                                        Self-check: start duet the way each app will, report PASS / FAIL
 
 Delegate from the terminal
@@ -27,7 +32,7 @@ Delegate from the terminal
 
 Models (each side remembers the model and thinking level the user chose)
   duet models --for codex|antigravity|claude         List models and thinking levels, and the current choice
-  duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none]
+  duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none] [--via native|cage|antigravity]
                                                      Choose them; --fallback: use MODEL when the chosen one's quota is used up
 
 Round limit (duet stops a back-and-forth after this many rounds, so the user decides)
@@ -47,6 +52,7 @@ Config sync (dry run unless --apply)
 
 Internal
   duet mcp --as codex|antigravity|claude             Run the MCP server on stdio
+  duet cage-mcp --project-dir DIR [--profile FILE]   Run the restricted Cage host MCP server on stdio
 `;
 
 function die(msg) {
@@ -68,6 +74,37 @@ function needAgent(v, flag) {
   return v;
 }
 
+/** Prompt interactively in a TTY for the Claude Code runtime choice. */
+async function promptClaudeRuntimeInteractive() {
+  const { nativeClaudeExists, cageExists } = await import('./claude-policy.js');
+  const hasNative = nativeClaudeExists();
+  const hasCage = cageExists();
+  console.log('Where should Claude Code run? (你想在哪里运行 Claude Code？)');
+  console.log(`  1. native — Native Claude Code on this computer (${hasNative ? 'detected' : 'not detected'}; does not require Cage)`);
+  console.log(`  2. cage   — Isolated Claude Cage environment (${hasCage ? 'detected' : 'not detected'}; only accesses authorized shared projects)`);
+  console.log('  3. off    — Do not enable Claude for now (other agents continue working independently)');
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const ans = (await rl.question('Choose [1/2/3 or native/cage/off]: ')).trim().toLowerCase();
+    if (ans === '1' || ans === 'native') return 'native';
+    if (ans === '2' || ans === 'cage') return 'cage';
+    if (ans === '3' || ans === 'off') return 'off';
+    die(`Unrecognized choice "${ans}". Choose native, cage, or off.`);
+  } finally {
+    rl.close();
+  }
+}
+
+async function confirmInteractive(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const ans = (await rl.question(`${question} [y/N]: `)).trim().toLowerCase();
+    return ans === 'y' || ans === 'yes';
+  } finally {
+    rl.close();
+  }
+}
+
 export async function main(argv) {
   const [cmd, ...rest] = argv;
   const opt = (spec) => parseArgs({ args: rest, options: spec, allowPositionals: true });
@@ -86,6 +123,17 @@ export async function main(argv) {
       const me = needAgent(values.as, '--as');
       if (values.direct) { await (await import('./mcp.js')).runMcpServer(me); return; }
       await (await import('./mcp-shim.js')).runShim(me);
+      return;
+    }
+
+    case 'cage-mcp': {
+      const { values } = opt({ 'project-dir': { type: 'string' }, profile: { type: 'string' } });
+      const { runCageMcpServer } = await import('./cage-mcp.js');
+      await runCageMcpServer({
+        projectDir: values['project-dir'],
+        profile: values.profile || null,
+        verifyWithCage: true,
+      });
       return;
     }
 
@@ -127,9 +175,115 @@ export async function main(argv) {
       return;
     }
 
+    case 'claude-runtime': {
+      const { values, positionals } = opt({
+        'cage-account': { type: 'string' },
+        'cage-profile': { type: 'string' },
+        'allow-antigravity-claude': { type: 'boolean' },
+        'no-antigravity-claude': { type: 'boolean' },
+        yes: { type: 'boolean' },
+        force: { type: 'boolean' },
+      });
+      const { loadState } = await import('./state.js');
+      const { resolveClaudePolicy, openClaudeTasks, updateClaudeRuntime, nativeClaudeExists, cageExists } = await import('./claude-policy.js');
+      const { render } = await import('./setup.js');
+      if (values['allow-antigravity-claude'] && values['no-antigravity-claude']) {
+        die('Cannot pass both --allow-antigravity-claude and --no-antigravity-claude.');
+      }
+      const allowAg = values['allow-antigravity-claude'] ? true : values['no-antigravity-claude'] ? false : undefined;
+      const state = loadState();
+      const policy = resolveClaudePolicy(state);
+      const target = positionals[0]?.trim().toLowerCase();
+
+      if (!target && values['cage-account'] === undefined && values['cage-profile'] === undefined && allowAg === undefined) {
+        const open = openClaudeTasks();
+        console.log(`Claude Code runtime: ${policy.configuredRuntime || (policy.effectiveRuntime ? `${policy.effectiveRuntime} (not explicitly saved)` : 'not chosen')}`);
+        console.log(`Antigravity Claude provider: ${policy.allowAntigravityClaude ? 'enabled (independent provider)' : 'disabled'}`);
+        if (policy.effectiveRuntime === 'cage') {
+          console.log(`Cage account: ${policy.cage?.account || '(auto when single account; pin with --cage-account)'}`);
+          if (policy.cage?.profile) console.log(`Cage profile: ${policy.cage.profile}`);
+          console.log(`Cage host plugin recorded: ${policy.cage?.pluginInstalled ? 'yes' : 'no'}`);
+        }
+        if (policy.corrupt) console.log(`Configuration error: ${policy.corrupt}`);
+        console.log(`Detected binaries (for reference only; detection does not choose a runtime): native=${nativeClaudeExists() ? 'present' : 'not found'}, cage=${cageExists() ? 'present' : 'not found'}`);
+        console.log(`Open Claude tasks: ${open.length}`);
+        return;
+      }
+
+      const nextRuntime = target || undefined;
+      const open = openClaudeTasks();
+      const willAffect = [
+        '~/.duet/state.json (user-level runtime setting; repository files are never edited)',
+        ...(state.bridge.codex ? ['~/.codex/AGENTS.md (regenerated duet rule block)'] : []),
+        ...(state.bridge.antigravity ? ['~/.gemini/config/plugins/duet/rules/duet-bridge.md'] : []),
+        ...(nextRuntime === 'native' && state.bridge.claude ? ['~/.claude.json (native Claude Code MCP server)'] : []),
+      ];
+
+      if (!values.yes) {
+        console.log(`Current Claude runtime: ${policy.configuredRuntime || policy.effectiveRuntime || 'not chosen'}`);
+        console.log(`Requested runtime:      ${nextRuntime || policy.configuredRuntime || '(unchanged)'}`);
+        console.log(`Open Claude tasks:      ${open.length}${open.length ? ` (${open.map((t) => t.id).join(', ')})` : ''}`);
+        console.log('Files that may update:');
+        for (const f of willAffect) console.log(`  - ${f}`);
+        if (nextRuntime && nextRuntime !== policy.effectiveRuntime) {
+          console.log('Note: New tasks will use the new runtime. Existing tasks keep their source and cannot be followed up across runtimes. No chats, keys, projects, or quotas are copied.');
+        }
+        if (process.stdin.isTTY) {
+          const ok = await confirmInteractive('Save this change to your user-level duet settings?');
+          if (!ok) { console.log('Cancelled. Nothing was changed.'); return; }
+        } else {
+          die('Confirmation required in non-interactive mode. Review the impact above and re-run with --yes.');
+        }
+      }
+
+      const res = updateClaudeRuntime(state, {
+        runtime: nextRuntime,
+        cageAccount: values['cage-account'],
+        cageProfile: values['cage-profile'],
+        allowAntigravityClaude: allowAg,
+        force: Boolean(values.force),
+      });
+      if (nextRuntime === 'cage' || nextRuntime === 'native') {
+        res.state.bridge.claude = true;
+      }
+      render(res.state);
+      console.log(`Saved. Claude Code runtime is now: ${res.next || 'unset'}.`);
+      return;
+    }
+
+    case 'cage-plugin': {
+      const action = rest[0];
+      const { values } = parseArgs({ args: rest.slice(1), options: { profile: { type: 'string' }, yes: { type: 'boolean' } }, allowPositionals: true });
+      const { previewCagePlugin, installCagePlugin, removeCagePlugin } = await import('./cage-plugin.js');
+      const profile = values.profile || null;
+      if (action === 'preview' || !action) {
+        console.log(previewCagePlugin({ profile }).text);
+        return;
+      }
+      if (action === 'install') {
+        if (!values.yes) {
+          console.log(previewCagePlugin({ profile }).text);
+          if (process.stdin.isTTY) {
+            const ok = await confirmInteractive('Install the Cage host plugin now?');
+            if (!ok) { console.log('Cancelled. Nothing was written.'); return; }
+          } else {
+            die('Confirmation required in non-interactive mode. Review the preview above and re-run with --yes.');
+          }
+        }
+        installCagePlugin({ profile });
+        return;
+      }
+      if (action === 'remove') {
+        removeCagePlugin({ profile });
+        return;
+      }
+      die('Usage: duet cage-plugin <preview|install|remove> [--profile FILE] [--yes]');
+    }
+
     case 'status': {
+      const { values } = opt({ 'no-probe': { type: 'boolean' } });
       const { statusReport } = await import('./status.js');
-      console.log(await statusReport());
+      console.log(await statusReport({ probe: !values['no-probe'] }));
       return;
     }
 
@@ -145,16 +299,60 @@ export async function main(argv) {
     }
 
     case 'install': {
-      const { values } = opt({ agents: { type: 'string' }, 'codex-only': { type: 'boolean' }, 'antigravity-only': { type: 'boolean' } });
+      const { values } = opt({
+        agents: { type: 'string' },
+        'codex-only': { type: 'boolean' },
+        'antigravity-only': { type: 'boolean' },
+        'claude-runtime': { type: 'string' },
+        'cage-account': { type: 'string' },
+        'cage-profile': { type: 'string' },
+        'allow-antigravity-claude': { type: 'boolean' },
+        'no-antigravity-claude': { type: 'boolean' },
+        'install-cage-plugin': { type: 'boolean' },
+        yes: { type: 'boolean' },
+        force: { type: 'boolean' },
+      });
+      if (values['allow-antigravity-claude'] && values['no-antigravity-claude']) {
+        die('Cannot pass both --allow-antigravity-claude and --no-antigravity-claude.');
+      }
       const { install } = await import('./setup.js');
       const { migrateFromCxag } = await import('./legacy.js');
+      const { loadState } = await import('./state.js');
+      const { resolveClaudePolicy, nativeClaudeExists, cageExists } = await import('./claude-policy.js');
       const moved = migrateFromCxag();
       const agents = values.agents ? values.agents.split(',').map((a) => a.trim().toLowerCase()).filter(Boolean)
         : values['codex-only'] ? ['codex'] : values['antigravity-only'] ? ['antigravity'] : null;
-      const { bridge } = install({ agents });
+
+      let claudeRuntime = values['claude-runtime']?.trim().toLowerCase();
+      // In an interactive TTY, ask once when enabling Claude without a saved runtime.
+      if (!claudeRuntime && process.stdin.isTTY && agents?.includes('claude')) {
+        const policy = resolveClaudePolicy(loadState(), { checkPref: false });
+        if (!policy.configuredRuntime && !policy.explicit && (nativeClaudeExists() || cageExists())) {
+          claudeRuntime = await promptClaudeRuntimeInteractive();
+        }
+      }
+
+      const allowAg = values['allow-antigravity-claude'] ? true : values['no-antigravity-claude'] ? false : undefined;
+      const finalState = install({
+        agents,
+        claudeRuntime,
+        cageAccount: values['cage-account'],
+        cageProfile: values['cage-profile'],
+        allowAntigravityClaude: allowAg,
+        installCagePluginFlag: Boolean(values['install-cage-plugin']),
+        force: Boolean(values.force),
+      });
+      const { bridge } = finalState;
+      const finalPolicy = resolveClaudePolicy(finalState, { checkPref: false });
       console.log('\nDone.');
       if (bridge.codex) console.log('Open a new Codex conversation to pick up the duet tools.');
-      if (bridge.claude) console.log('Start a new Claude Code session to pick up the duet tools.');
+      if (bridge.claude) {
+        if (finalPolicy.effectiveRuntime === 'cage') {
+          console.log('Claude Code is set to Cage runtime. Preview and install the Cage host plugin with: node bin/duet.js cage-plugin preview');
+        } else {
+          console.log('Start a new Claude Code session to pick up the duet tools.');
+        }
+      }
       if (bridge.antigravity) {
         const { agyInstalled, AGY_INSTALL } = await import('./agy.js');
         const { findApp } = await import('./ag-app.js');
@@ -279,11 +477,11 @@ export async function main(argv) {
     }
 
     case 'model': {
-      const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' }, fallback: { type: 'string' } });
-      if (!positionals[0]) die('Usage: duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none]');
+      const { values, positionals } = opt({ for: { type: 'string' }, effort: { type: 'string' }, fallback: { type: 'string' }, via: { type: 'string' } });
+      if (!positionals[0]) die('Usage: duet model --for codex|antigravity|claude <model|default> [--effort E] [--fallback MODEL|none] [--via native|cage|antigravity]');
       const { setChoice, describeChoice } = await import('./models.js');
       const agent = needAgent(values.for, '--for');
-      setChoice(agent, { model: positionals[0], effort: values.effort, fallback: values.fallback });
+      setChoice(agent, { model: positionals[0], effort: values.effort, fallback: values.fallback, via: values.via });
       console.log(`Saved. ${agent} will now use: ${describeChoice(agent)}.`);
       return;
     }

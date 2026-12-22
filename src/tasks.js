@@ -10,11 +10,12 @@ import { getChoice, validate, resolveModel, agyModels } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 import { parseCheck } from './check.js';
 import { formatUsage, normalizeUsage, addUsage, codexQuotaStop, describeCodexQuota, quotaStopPct, describeLimitUse, when, claudeQuotaStop, describeClaudeQuota } from './usage.js';
+import { PRETTY, SESSION_WORD, claudeInstalled } from './agents.js';
+import { resolveClaudePolicy, antigravityClaudeAllowed, isClaudeModelName, assertAntigravityModelAllowed } from './claude-policy.js';
 
 export const MAX_OPEN_PER_AGENT = 4;
 export const MAX_WAIT_SECONDS = 600;
 export const DEFAULT_MAX_ROUNDS = 5;
-import { PRETTY, SESSION_WORD, claudeInstalled } from './agents.js';
 const NO_HAND_ON = 'This session was itself handed a task through duet, so it cannot hand work on (this prevents loops between the two agents). Do the work yourself and put everything in your final answer.';
 
 // ---- round limit ----------------------------------------------------------------------
@@ -61,8 +62,6 @@ function roundLimitReached(prev, round, limit) {
   ].join('\n');
 }
 
-
-
 function titleFrom(prompt) {
   const first = prompt.trim().split('\n')[0];
   return first.length > 80 ? first.slice(0, 77) + '...' : first;
@@ -99,23 +98,28 @@ async function antigravityQuota(model, effort, fallback) {
   if (!app) return null;
   let catalog;
   try { catalog = await appModels(app); } catch { return null; }
+  const allowAgClaude = antigravityClaudeAllowed();
   const names = Object.fromEntries((agyModels() || []).map((m) => [m.slug, m.name]));
   const id = resolveAppModel(catalog, { slug: model, effort }, names).model || catalog.default;
   const used = quotaOf(catalog, id);
   if (!used || used.remaining > 0) return null;
   let fb = null;
-  if (fallback) {
+  if (fallback && (allowAgClaude || !isClaudeModelName(fallback))) {
     const fid = resolveAppModel(catalog, { slug: fallback }, names).model;
     const fq = quotaOf(catalog, fid);
-    if (fid && (!fq || fq.remaining > 0)) fb = { slug: fallback, label: fq?.label || fallback };
+    if (fid && (!fq || fq.remaining > 0) && (allowAgClaude || !isClaudeModelName(fq?.label || fid))) {
+      fb = { slug: fallback, label: fq?.label || fallback };
+    }
   }
-  const others = modelsWithQuota(catalog).map((m) => ({ label: m.label, slug: slugOfLabel(m.label), pct: Math.round(m.quota.remaining * 100) }));
+  const others = modelsWithQuota(catalog)
+    .filter((m) => allowAgClaude || (!isClaudeModelName(m.label) && !isClaudeModelName(m.model)))
+    .map((m) => ({ label: m.label, slug: slugOfLabel(m.label), pct: Math.round(m.quota.remaining * 100) }));
   return { used, fallback: fb, others };
 }
 
 /**
  * Create a task for `to` and start it in the background.
- * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, check, user_approval, session_id, backend, parent_id, worktree }
+ * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, check, user_approval, session_id, backend, parent_id, worktree, cage_origin, expected_cage }
  * isolate: work in a fresh git worktree of cwd, so nothing reaches the project until task_apply.
  */
 export async function delegate(opts) {
@@ -125,20 +129,73 @@ export async function delegate(opts) {
   if (!AGENTS.includes(to)) throw new Error(`"to" must be one of: ${AGENTS.join(', ')}`);
   if (opts.from === to) throw new Error(`${to} cannot hand a task to itself.`);
   if (!opts.prompt?.trim()) throw new Error('prompt is empty');
+
+  const policy = resolveClaudePolicy();
   const agBackend = opts.backend || process.env.DUET_AG_BACKEND || 'auto';
-  if (to === 'claude' && !claudeInstalled()) {
-    throw new Error('Claude Code (the claude command) is not installed here. Install it, or run Claude as a model inside Antigravity (set_claude_model with via "antigravity").');
+  let cageBinding = null;
+  let claudeQuotaScope = 'native';
+
+  if (to === 'claude') {
+    if (policy.corrupt) {
+      throw new Error(`Claude tasks are paused because duet configuration is corrupted: ${policy.corrupt}`);
+    }
+    if (policy.effectiveRuntime === 'off') {
+      throw new Error('Claude Code is disabled (claudeCode.runtime = off). Choose a runtime first with `node bin/duet.js claude-runtime native|cage`.');
+    }
+    if (policy.ambiguous) {
+      throw new Error(policy.ambiguousReason);
+    }
+
+    if (policy.effectiveRuntime === 'cage') {
+      if (opts.backend && opts.backend !== 'cage') {
+        throw new Error(`Cannot run a "${opts.backend}" Claude task while Claude runtime is set to "cage". Start a new task in Cage instead.`);
+      }
+      if (opts.isolate || opts.worktree) {
+        throw new Error('Isolated git worktrees (`isolate: true`) are not yet enabled for Cage Claude tasks: host worktree `.git` pointers are not valid inside the Cage Linux VM. Refusing to silently downgrade to `allow_edits: true` or share `~/.duet`. Use read-only mode, or run `isolate: true` against Codex/Antigravity on the host.');
+      }
+      const cageMod = await import('./cage.js');
+      cageBinding = cageMod.preflightCageTask({
+        cwd: opts.cwd,
+        expectedBinding: opts.session_id ? (opts.expected_cage || null) : null,
+        policy,
+      });
+      claudeQuotaScope = cageBinding.quotaScope;
+    } else {
+      if (opts.backend === 'cage') {
+        throw new Error('Cannot run a Cage task while Claude runtime is set to "native". Switch runtime or start a new native task.');
+      }
+      if (!claudeInstalled()) {
+        const agHint = antigravityClaudeAllowed()
+          ? ' Install it, switch to Cage (`duet claude-runtime cage`), or run Claude as a model inside Antigravity (`set_claude_model` with `via: "antigravity"`).'
+          : ' Install native Claude Code, or switch runtime with `node bin/duet.js claude-runtime cage|off`.';
+        throw new Error(`Claude Code (the claude command) is not installed here.${agHint}`);
+      }
+    }
   }
-  const claudeStop = to === 'claude' && opts.from !== 'user' ? claudeQuotaStop() : null;
+
+  if (to === 'antigravity') {
+    if (opts.as === 'claude' && !antigravityClaudeAllowed()) {
+      throw new Error('Running Claude models inside Antigravity is blocked by your current Claude runtime policy.');
+    }
+    if (agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
+  }
+
+  const claudeStop = to === 'claude' && opts.from !== 'user' ? claudeQuotaStop(Date.now(), claudeQuotaScope) : null;
   if (claudeStop && !opts.resume_after_reset && !opts.user_approval?.trim()) {
-    throw new Error(`${claudeStop.reached ? `Stopped by duet: Claude's usage limit is reached; it resets at ${claudeStop.resetsAt}.` : `Stopped by duet: Claude reports its ${claudeStop.name} limit is ${claudeStop.usedPercent}% used${claudeStop.resetsAt ? ` (it resets ${claudeStop.resetsAt})` : ''}, and duet stops handing work to Claude at ${quotaStopPct()}% so the rest stays for the user.`} Tell the user and ask: hand it over anyway (their words as user_approval), start it by itself after the reset (resume_after_reset: true with their words as user_approval), run it as a Claude model in Antigravity instead, or do it yourself.`);
+    const agAlt = antigravityClaudeAllowed() ? ', run it as a Claude model in Antigravity instead,' : '';
+    throw new Error(`${claudeStop.reached ? `Stopped by duet: Claude's usage limit is reached; it resets at ${claudeStop.resetsAt}.` : `Stopped by duet: Claude reports its ${claudeStop.name} limit is ${claudeStop.usedPercent}% used${claudeStop.resetsAt ? ` (it resets ${claudeStop.resetsAt})` : ''}, and duet stops handing work to Claude at ${quotaStopPct()}% so the rest stays for the user.`} Tell the user and ask: hand it over anyway (their words as user_approval), start it by itself after the reset (resume_after_reset: true with their words as user_approval)${agAlt} or do it yourself.`);
   }
-  if (to === 'antigravity' && agBackend !== 'app' && !agyInstalled() && !findApp()) throw new Error(notInstalledMessage());
+
   // An explicit model/effort wins; otherwise use what the user chose for this side.
   const choice = getChoice(to);
-  const model = opts.model && opts.model !== 'default' ? resolveModel(to, opts.model) : (opts.model === 'default' ? null : choice?.model);
-  const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : choice?.effort);
-  validate(to, { model, effort });
+  // In Cage mode, ignore any legacy `via: 'antigravity'` model preference saved for `claude`.
+  const effectiveChoice = (to === 'claude' && policy.effectiveRuntime === 'cage' && choice?.via === 'antigravity') ? null : choice;
+  const rawModel = opts.model && opts.model !== 'default' ? opts.model : (opts.model === 'default' ? null : effectiveChoice?.model);
+  if (to === 'antigravity' && rawModel) assertAntigravityModelAllowed(rawModel);
+  const model = rawModel ? resolveModel(to, rawModel) : null;
+  if (to === 'antigravity' && model) assertAntigravityModelAllowed(model);
+  const effort = opts.effort && opts.effort !== 'default' ? opts.effort : (opts.effort === 'default' ? null : effectiveChoice?.effort);
+  validate(to, { model, effort, via: to === 'claude' && policy.effectiveRuntime === 'cage' ? 'cage' : undefined });
   if (opts.isolate && !opts.cwd && !opts.worktree) throw new Error('isolate needs cwd (a folder inside a git repository).');
   const check = opts.check?.trim() || null;
   if (check) parseCheck(check); // refuse a check that would not run, now rather than after the work
@@ -156,7 +213,8 @@ export async function delegate(opts) {
   }
   if (claudeStop && opts.resume_after_reset) startAt = Math.max(Date.now(), claudeStop.untilMs || 0) + 60000;
   // Antigravity reports quota per model: switch to the user's fallback model, or stop and ask.
-  const agStop = to === 'antigravity' && opts.from !== 'user' && agBackend !== 'cli' ? await antigravityQuota(model, effort, opts.model ? null : choice?.fallback) : null;
+  const agFallback = opts.model ? null : (antigravityClaudeAllowed() || !isClaudeModelName(choice?.fallback) ? choice?.fallback : null);
+  const agStop = to === 'antigravity' && opts.from !== 'user' && agBackend !== 'cli' ? await antigravityQuota(model, effort, agFallback) : null;
   if (agStop) {
     if (agStop.fallback) {
       useModel = agStop.fallback.slug;
@@ -176,12 +234,13 @@ export async function delegate(opts) {
     if (inApp.length && await conversationCallingDuet(inApp.map((t) => t.external_id))) throw new Error(NO_HAND_ON);
   }
   const isolated = Boolean(opts.isolate || opts.worktree);
+  const resolvedBackend = to === 'claude' ? (cageBinding ? 'cage' : 'claude-code') : (opts.backend || undefined);
   let task = h.createTask({
     from: opts.from,
     to,
     title: opts.title || titleFrom(opts.prompt),
     prompt: opts.prompt,
-    cwd: opts.cwd ? path.resolve(opts.cwd) : null,
+    cwd: cageBinding ? cageBinding.realCwd : (opts.cwd ? path.resolve(opts.cwd) : null),
     options: {
       allow_edits: Boolean(opts.allow_edits || isolated), // isolated work is safe to edit
       ...(isolated ? { isolate: true } : {}),
@@ -192,22 +251,42 @@ export async function delegate(opts) {
       ...(opts.allowed_paths?.length ? { allowed_paths: opts.allowed_paths.map(String) } : {}),
       ...(Number(opts.timeout_minutes) > 0 ? { timeout_minutes: Number(opts.timeout_minutes) } : {}),
       ...(opts.session_id ? { session_id: opts.session_id } : {}),
-      ...(opts.backend ? { backend: opts.backend } : {}),
+      ...(resolvedBackend ? { backend: resolvedBackend } : {}),
     },
     parentId: opts.parent_id || null,
   });
   // A follow-up continues the same conversation, so it lives in the same app project.
   const parent = opts.parent_id ? h.getTask(opts.parent_id) : null;
-  const inherited = Object.fromEntries(['codex_project', 'ag_project'].filter((k) => parent?.meta[k]).map((k) => [k, parent.meta[k]]));
+  const inherited = Object.fromEntries(['codex_project', 'ag_project', 'cage_origin'].filter((k) => parent?.meta[k]).map((k) => [k, parent.meta[k]]));
   task = h.updateTask(task.id, { meta: {
     ...inherited,
     round: opts.round || 1,
     ...(opts.extra_rounds ? { extra_rounds: opts.extra_rounds } : {}),
     ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
-    ...((quotaStop || agStop) && approved ? { quota_override: { ...(quotaStop || { name: agStop.used.label }), waited: Boolean(startAt), user_said: approved.slice(0, 500) } } : {}),
+    ...((quotaStop || agStop || claudeStop) && approved ? { quota_override: { ...(quotaStop || claudeStop || { name: agStop.used.label }), waited: Boolean(startAt), user_said: approved.slice(0, 500) } } : {}),
     ...(fallbackNote ? { model_fallback: fallbackNote } : {}),
     ...(opts.as === 'claude' ? { as_claude: true } : {}),
     ...(startAt ? { waiting_until: startAt } : {}),
+    ...(resolvedBackend && to === 'claude' ? { backend: resolvedBackend, quota_scope: claudeQuotaScope } : {}),
+    ...(cageBinding ? {
+      cage: {
+        version: cageBinding.version,
+        profile: cageBinding.profile,
+        configPath: cageBinding.configPath,
+        envKey: cageBinding.envKey,
+        projectId: cageBinding.projectId,
+        projectName: cageBinding.projectName,
+        projectRoot: cageBinding.projectRoot,
+        subdir: cageBinding.subdir,
+        accountId: cageBinding.accountId,
+        accountName: cageBinding.accountName,
+        accountSelector: cageBinding.accountSelector,
+        accountLabel: cageBinding.accountLabel,
+        accountKey: cageBinding.accountKey,
+        quotaScope: cageBinding.quotaScope,
+      },
+    } : {}),
+    ...(opts.cage_origin ? { cage_origin: opts.cage_origin } : {}),
   } });
   if (isolated) {
     try {
@@ -223,11 +302,11 @@ export async function delegate(opts) {
 const RUNNER = { codex: '_run-codex', antigravity: '_run-agy', claude: '_run-claude' };
 
 /**
- * Continue the same Codex thread / Antigravity conversation as an earlier task.
+ * Continue the same Codex thread / Antigravity conversation / Claude Code session as an earlier task.
  * After maxRounds() rounds an agent is stopped until the user agrees to go on; it then
  * passes the user's words as user_approval. Follow-ups the user starts (from 'user') are not limited.
  */
-export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, allowed_paths, timeout_minutes, user_approval, resume_after_reset }) {
+export async function followUp({ from, taskId, prompt, allow_edits, model, effort, check, allowed_paths, timeout_minutes, user_approval, resume_after_reset, cage_origin }) {
   const prev = hub().getTask(taskId);
   if (!prev) throw new Error(`No task ${taskId}`);
   const open = refresh(prev);
@@ -235,6 +314,28 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
   if (!open.external_id) throw new Error(`Task ${taskId} has no ${prev.to_agent} session to continue.`);
   const wt = prev.meta.worktree;
   if (wt?.closed) throw new Error(`Task ${taskId}'s worktree was already ${wt.closed}. Start a new task instead.`);
+
+  // Enforce runtime continuity: never pass a native Claude session to Cage or vice versa.
+  const policy = resolveClaudePolicy();
+  if (prev.to_agent === 'claude') {
+    const prevBackend = prev.meta?.backend || null;
+    if (policy.corrupt) throw new Error(`Cannot follow up while duet configuration is corrupted: ${policy.corrupt}`);
+    if (policy.effectiveRuntime === 'off') throw new Error('Cannot follow up: Claude Code is currently disabled (claudeCode.runtime = off).');
+    if (policy.effectiveRuntime === 'cage') {
+      if (prevBackend !== 'cage') {
+        throw new Error(`Cannot follow up task ${taskId}: it ran in ${prevBackend || 'native host Claude Code (legacy)'}, which cannot be resumed inside Cage. Start a new task in Cage instead (you can pass project background via your prompt or ShiftNote).`);
+      }
+      if (!prev.meta?.cage?.projectRoot || !prev.meta?.cage?.projectId || !prev.meta?.cage?.accountId || !prev.meta?.cage?.envKey) {
+        throw new Error(`Cannot follow up task ${taskId}: its Cage binding metadata (environment, project ID, or stable account ID) is missing. Start a new task in Cage instead.`);
+      }
+    } else if (policy.effectiveRuntime === 'native' && prevBackend === 'cage') {
+      throw new Error(`Cannot follow up task ${taskId}: it ran in Claude Cage, which cannot be resumed in native Claude Code. Switch back to Cage or start a new native task instead.`);
+    }
+  }
+  if (prev.to_agent === 'antigravity' && prev.meta?.as_claude && !antigravityClaudeAllowed()) {
+    throw new Error(`Cannot follow up task ${taskId}: it used a Claude model inside Antigravity, which is blocked by your current Claude runtime policy. Start a new task instead.`);
+  }
+
   const round = roundOf(prev) + 1;
   let extra = prev.meta.extra_rounds || 0;
   let moreRounds = null;
@@ -262,10 +363,11 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     user_approval,
     resume_after_reset,
     session_id: open.external_id,
-    // The conversation lives where it started: the app, the agy CLI, or a Codex exec/app-server thread.
-    // (Antigravity tasks from before the app backend all ran with the agy CLI.)
+    // The conversation lives where it started: the app, the agy CLI, Cage, native Claude, or Codex.
     ...(open.meta.backend || open.to_agent === 'antigravity' ? { backend: open.meta.backend || 'cli' } : {}),
     ...(open.meta.as_claude ? { as: 'claude' } : {}),
+    ...(open.meta.cage ? { expected_cage: open.meta.cage } : {}),
+    ...(cage_origin ? { cage_origin } : {}),
     parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
     round,
@@ -335,6 +437,8 @@ export function cancel(taskId) {
   if (!task) throw new Error(`No task ${taskId}`);
   if (TERMINAL.has(task.status)) return task;
   const cancelled = cancelRunnerTask(task);
+  // Clean up any Cage active-run marker immediately on cancel.
+  try { fs.rmSync(path.join(paths.cageActiveDir, `${taskId}.json`), { force: true }); } catch { /* ignore */ }
   writeFinal(cancelled);
   return cancelled;
 }
@@ -398,6 +502,13 @@ export async function awaitTask(id, { timeoutSec = null, log = () => {} } = {}) 
 export function whereShown(task) {
   const m = task.meta || {};
   if (task.to_agent === 'claude') {
+    if (m.backend === 'cage') {
+      const proj = m.cage?.projectName ? `, project "${m.cage.projectName}"` : '';
+      const acct = m.cage?.accountLabel ? `, account "${m.cage.accountLabel}"` : '';
+      return task.external_id
+        ? `Claude Cage (isolated Linux environment${proj}${acct}); continue via task_followup or open inside Cage (session ${task.external_id})`
+        : `Claude Cage (isolated Linux environment${proj}${acct})`;
+    }
     return task.external_id ? `Claude Code, not listed in the Claude app by itself; to open it there: \`claude --desktop --resume ${task.external_id}\`${task.cwd ? ` (run in ${task.cwd})` : ''}, or in a terminal: \`claude --resume ${task.external_id}\`` : 'Claude Code';
   }
   if (m.as_claude && m.backend === 'app') return `the Antigravity app${m.ag_project ? `, project "${m.ag_project.name}"` : ''} (a Claude model in Antigravity)`;
@@ -425,8 +536,13 @@ function conversationUsage(task) {
 /** Human/agent-readable view of a task. */
 export function describe(task, { full = true } = {}) {
   if (!task) return 'No such task.';
+  const targetLabel = task.meta?.as_claude
+    ? 'claude (in Antigravity)'
+    : task.to_agent === 'claude' && task.meta?.backend === 'cage'
+      ? 'claude (in Cage)'
+      : task.to_agent;
   const lines = [
-    `Task ${task.id} — ${task.from_agent} → ${task.meta?.as_claude ? 'claude (in Antigravity)' : task.to_agent} — ${task.status.toUpperCase()}`,
+    `Task ${task.id} — ${task.from_agent} → ${targetLabel} — ${task.status.toUpperCase()}`,
     `Title: ${task.title}`,
     `Access: ${task.options.allow_edits ? 'may edit files' : 'read-only'}`,
   ];
@@ -454,8 +570,9 @@ export function describe(task, { full = true } = {}) {
     if (q) lines.push(`Codex limits: ${q}`);
   }
   if (task.to_agent === 'claude' && TERMINAL.has(task.status)) {
-    const q = describeClaudeQuota();
-    if (q) lines.push(`Claude limits: ${q}`);
+    const scope = task.meta?.quota_scope || (task.meta?.backend === 'cage' ? task.meta?.cage?.quotaScope : 'native');
+    const q = describeClaudeQuota(null, scope);
+    if (q) lines.push(`Claude limits${task.meta?.backend === 'cage' ? ' (Cage)' : ''}: ${q}`);
   }
   if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
   const round = roundOf(task);

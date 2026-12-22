@@ -192,50 +192,62 @@ export function parseClaudeReset(message, now = Date.now()) {
 
 export const isLimitMessage = (message) => /usage limit|limit reached|rate limit|hit your limit|out of (extra )?usage/i.test(String(message || ''));
 
-function loadClaudeQuota() { return hub().getPref('quota.claude') || {}; }
+export function claudeQuotaPrefKey(scope = null) {
+  if (!scope || scope === 'native' || scope === 'claude-code') return 'quota.claude';
+  const parts = String(scope).replace(/^cage:/, '').split(':')
+    .map((p) => p.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, ''))
+    .filter(Boolean);
+  return `quota.claude.cage.${parts.length ? parts.join('.') : 'default'}`;
+}
+
+function loadClaudeQuota(scope = null) { return hub().getPref(claudeQuotaPrefKey(scope)) || {}; }
 
 /**
  * Keep what Claude Code reported about the plan's limits (its rate_limit_event):
  * unifiedWindows {five_hour: {utilization 0..1, resetsAt}, seven_day: {…}}. Returns the windows.
+ * Scoped by runtime/binding (`native` -> `quota.claude`, `cage:<key>` -> `quota.claude.cage.<key>`).
  */
-export function saveClaudeQuota(info, now = Date.now()) {
+export function saveClaudeQuota(info, now = Date.now(), scope = null) {
   const windows = Object.entries(info?.unifiedWindows || {})
     .filter(([, w]) => w && Number.isFinite(Number(w.utilization)))
     .map(([key, w]) => ({ key, usedPercent: Math.round(Number(w.utilization) * 100), windowMins: key === 'five_hour' ? 300 : key === 'seven_day' ? 10080 : null, resetsAt: w.resetsAt ? num(w.resetsAt) * 1000 : null }));
-  const q = loadClaudeQuota();
+  const key = claudeQuotaPrefKey(scope);
+  const q = loadClaudeQuota(scope);
   const rejected = info?.status === 'rejected' && info.resetsAt ? { until: num(info.resetsAt) * 1000, message: `Claude's ${String(info.rateLimitType || 'usage').replace(/_/g, ' ')} limit is reached`, at: now } : null;
   if (!windows.length && !rejected) return [];
-  hub().setPref('quota.claude', { windows: windows.length ? windows : q.windows || [], blocked: rejected || q.blocked || null, seenAt: now });
+  hub().setPref(key, { windows: windows.length ? windows : q.windows || [], blocked: rejected || q.blocked || null, seenAt: now });
   return windows;
 }
 
-export function saveClaudeBlocked(message, now = Date.now()) {
+export function saveClaudeBlocked(message, now = Date.now(), scope = null) {
   const until = parseClaudeReset(message, now);
   if (!until) return null;
-  hub().setPref('quota.claude', { ...loadClaudeQuota(), blocked: { until, message: String(message).slice(0, 300), at: now } });
+  const key = claudeQuotaPrefKey(scope);
+  hub().setPref(key, { ...loadClaudeQuota(scope), blocked: { until, message: String(message).slice(0, 300), at: now } });
   return until;
 }
 
-export function claudeQuota(now = Date.now()) {
-  const q = loadClaudeQuota();
+export function claudeQuota(now = Date.now(), scope = null) {
+  const q = loadClaudeQuota(scope);
   const windows = (q.windows || []).map((w) => (w.resetsAt && w.resetsAt <= now ? { ...w, usedPercent: null } : w));
   const blocked = q.blocked?.until > now ? q.blocked : null;
   if (!windows.length && !blocked) return null;
   return { windows, blocked, seenAt: q.seenAt };
 }
 
-export function describeClaudeQuota(q = claudeQuota()) {
-  if (!q) return null;
+export function describeClaudeQuota(q = null, scope = null) {
+  const resolved = q === null ? claudeQuota(Date.now(), scope) : q;
+  if (!resolved) return null;
   const parts = [];
-  if (q.blocked) parts.push(`usage limit reached until ${when(q.blocked.until)}`);
-  for (const w of q.windows) {
+  if (resolved.blocked) parts.push(`usage limit reached until ${when(resolved.blocked.until)}`);
+  for (const w of resolved.windows) {
     parts.push(w.usedPercent === null ? `${limitLabel('claude', w.windowMins, w.key)} has reset since` : `${limitLabel('claude', w.windowMins, w.key)} ${w.usedPercent}% used${w.resetsAt ? ` (resets ${when(w.resetsAt)})` : ''}`);
   }
-  return parts.length ? `${parts.join(', ')}${q.seenAt ? `; as of ${when(q.seenAt)}` : ''}` : null;
+  return parts.length ? `${parts.join(', ')}${resolved.seenAt ? `; as of ${when(resolved.seenAt)}` : ''}` : null;
 }
 
-export function claudeQuotaStop(now = Date.now()) {
-  const q = claudeQuota(now);
+export function claudeQuotaStop(now = Date.now(), scope = null) {
+  const q = claudeQuota(now, scope);
   if (!q) return null;
   if (q.blocked) return { name: 'usage', reached: true, usedPercent: 100, resetsAt: when(q.blocked.until), untilMs: q.blocked.until };
   const w = q.windows.find((x) => x.usedPercent !== null && x.usedPercent >= quotaStopPct());

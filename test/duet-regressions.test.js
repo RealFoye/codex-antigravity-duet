@@ -131,10 +131,10 @@ for (const pair of ['codex,claude', 'antigravity,claude']) {
       ...process.env, HOME: tmp, DUET_HOME: path.join(tmp, '.duet'), DUET_SKIP_SERVER_CHECK: '1',
       DUET_CODEX_BIN: pair.includes('codex') ? fake('codex') : path.join(tmp, 'no-codex'),
       DUET_AGY_BIN: pair.includes('antigravity') ? fake('agy') : path.join(tmp, 'no-agy'),
-      DUET_AG_DAEMON_DIR: path.join(tmp, 'no-app'), DUET_CLAUDE_BIN: fake('claude'),
+      DUET_AG_DAEMON_DIR: path.join(tmp, 'no-app'), DUET_CLAUDE_BIN: fake('claude'), DUET_CAGE_BIN: path.join(tmp, 'no-cage'),
     };
     const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8', timeout: 30000 });
-    const setup = run('install', '--agents', pair);
+    const setup = run('install', '--agents', pair, '--claude-runtime', 'native');
     assert.equal(setup.status, 0, setup.stderr);
     const verify = run('verify');
     assert.equal(verify.status, 0, verify.stdout + verify.stderr);
@@ -152,9 +152,10 @@ test('automatic installation does not add a missing Codex to Antigravity + Claud
     ...process.env, HOME: tmp, DUET_HOME: path.join(tmp, '.duet'), DUET_CODEX_BIN: path.join(tmp, 'no-codex'),
     DUET_AGY_BIN: path.resolve(path.dirname(CLI), '../test/fixtures/fake-agy.mjs'),
     DUET_CLAUDE_BIN: path.resolve(path.dirname(CLI), '../test/fixtures/fake-claude.mjs'),
+    DUET_CAGE_BIN: path.join(tmp, 'no-cage'),
     DUET_AG_DAEMON_DIR: path.join(tmp, 'no-app'),
   };
-  const r = spawnSync(process.execPath, [CLI, 'install'], { env, encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync(process.execPath, [CLI, 'install', '--claude-runtime', 'native'], { env, encoding: 'utf8', timeout: 30000 });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Setting duet up for: Antigravity, Claude/);
   assert.ok(!fs.existsSync(path.join(tmp, '.codex', 'config.toml')));

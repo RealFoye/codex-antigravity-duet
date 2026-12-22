@@ -46,6 +46,8 @@ before(async () => {
   process.env.DUET_AG_DAEMON_DIR = DAEMON;
   process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
   process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+  process.env.DUET_CLAUDE_BIN = path.join(HOME, 'no-claude');
+  process.env.DUET_CAGE_BIN = path.join(HOME, 'no-cage');
   delete process.env.CODEX_HOME;
   delete process.env.DUET_DELEGATED;
   delete process.env.DUET_AG_BACKEND;
@@ -198,7 +200,7 @@ test('a model whose quota runs out mid-task is named in the error, with what the
 
 test('without Claude Code, Codex asks "Claude" as a Claude model in Antigravity, on Antigravity\'s quota', async () => {
   const client = new Client({ name: 't', version: '0' });
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'bin', 'duet.js'), 'mcp', '--as', 'codex'], env: { ...process.env, DUET_CLAUDE_BIN: path.join(HOME, 'no-claude') }, stderr: 'pipe' }));
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [path.join(ROOT, 'bin', 'duet.js'), 'mcp', '--as', 'codex'], env: { ...process.env, DUET_CLAUDE_BIN: path.join(HOME, 'no-claude'), DUET_CAGE_BIN: path.join(HOME, 'no-cage') }, stderr: 'pipe' }));
   const textOf = (r) => r.content.map((c) => c.text).join('\n');
   try {
     assert.ok((await client.listTools()).tools.some((t) => t.name === 'ask_claude'));

@@ -18,6 +18,8 @@ before(async () => {
   process.env.HOME = HOME;
   process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
   process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
+  process.env.DUET_CLAUDE_BIN = path.join(HOME, 'no-claude');
+  process.env.DUET_CAGE_BIN = path.join(HOME, 'no-cage');
   process.env.DUET_AG_DAEMON_DIR = path.join(HOME, 'no-app');
   for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED', 'DUET_MAX_ROUNDS', 'DUET_QUOTA_STOP_PCT', 'FAKE_CODEX_NO_SANDBOX']) delete process.env[k];
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });

@@ -19,22 +19,26 @@ Look at the machine; these commands change nothing:
 node --version                        # needs 22.13 or newer
 command -v codex; ls /Applications | grep -i -E "codex|chatgpt|antigravity"
 command -v agy                        # Antigravity's CLI; optional
-command -v claude && claude --version # Claude Code
+command -v claude                     # native Claude Code (do not invoke if the user prefers Cage/off)
+command -v cage                       # Claude Cage (optional isolated Linux environment)
 ls ~/.cxag 2>/dev/null                # an old install under duet's old name, cxag
 ```
 
 Then ask the user, in one message, in their language:
 
 1. **Which agents do they use?** Codex (the app or the CLI), Antigravity (the app, or its `agy` CLI) and
-   Claude Code (the `claude` CLI). duet connects any two of them, or all three; install only the ones they
-   use (`--agents codex,claude` and so on). If they use Codex and Antigravity but not Claude Code, Codex can
-   still ask "Claude" as a Claude model inside Antigravity, on Antigravity's quota.
+   Claude Code. duet connects any two of them, or all three; install only the ones they
+   use (`--agents codex,claude` and so on). If they use Claude Code, also ask **where Claude Code should run**:
+   - **Native (`native`)** — native Claude Code on this computer (no Cage needed);
+   - **Cage (`cage`)** — isolated Claude Cage (0.2.8+) environment (only accesses authorized shared projects; never runs host `claude` or Antigravity Claude models);
+   - **Off (`off`)** — do not enable Claude for now (other agents continue working independently).
+   Detected binaries are for reference only — never guess when both native Claude and Cage are present, and never auto-install or sign in for the user.
 2. **Is it OK to change these?** Tell them exactly what `install` does:
    - adds a marked `[mcp_servers.duet]` block to `~/.codex/config.toml` (backed up first, nothing else in the file changes);
    - adds a marked rule block to `~/.codex/AGENTS.md` (their own text stays);
    - creates the Antigravity plugin folder `~/.gemini/config/plugins/duet/`;
-   - adds the duet MCP server to Claude Code with `claude mcp add-json -s user duet …` (in `~/.claude.json`;
-     their `CLAUDE.md` is not touched);
+   - if Claude runtime is `native`: adds the duet MCP server to Claude Code with `claude mcp add-json -s user duet …` (in `~/.claude.json`; their `CLAUDE.md` is not touched);
+   - if Claude runtime is `cage`: never touches host `claude` or `~/.claude.json`; after previewing with `node bin/duet.js cage-plugin preview`, installs the restricted Cage host plugin into `~/.claude-cage/plugins/duet-host-bridge/` only with user confirmation;
    - keeps its own data in `~/.duet/`.
    Everything can be removed with `node bin/duet.js uninstall`.
 3. **Where should the duet folder live?** Both apps run duet from this folder, so it must stay where
@@ -62,7 +66,14 @@ If `~/.cxag` exists, also tell them: duet used to be called cxag, and `install` 
 git clone https://github.com/RealFoye/codex-antigravity-duet.git <the folder the user chose>
 cd <that folder>
 npm install
-node bin/duet.js install --agents <the ones they use, e.g. codex,antigravity,claude>
+# Native Claude Code example:
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime native
+# Or isolated Claude Cage example (also preview and confirm the host plugin):
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime cage
+node bin/duet.js cage-plugin preview
+node bin/duet.js cage-plugin install --yes
+# Or without Claude:
+node bin/duet.js install --agents codex,antigravity --claude-runtime off
 ```
 
 - `npm install` succeeds without errors (warnings about funding or audits are fine).

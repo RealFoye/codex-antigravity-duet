@@ -19,6 +19,7 @@ const env = {
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_AG_DAEMON_DIR: DAEMON,
   DUET_CLAUDE_BIN: path.join(HOME, 'no-claude'),
+  DUET_CAGE_BIN: path.join(HOME, 'no-cage'),
   DUET_SKIP_SERVER_CHECK: '1', // duet servers the apps on this machine run are not this test's
 };
 for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED']) delete env[k];
@@ -82,4 +83,13 @@ test('a moved duet folder is caught, with the fix', () => {
   assert.match(out, /Fix: run "node bin\/duet\.js install" from the duet folder where it is now/);
   run('install');
   assert.equal(run('verify').code, 0, 'install from the right folder fixes it');
+});
+
+test('verify handles runtime=off cleanly without probing Claude or Cage', () => {
+  const r = run('install', '--agents', 'codex,antigravity', '--claude-runtime', 'off');
+  assert.equal(r.code, 0, r.out);
+  const v = run('verify');
+  assert.equal(v.code, 0, v.out);
+  assert.match(v.out, /OK    Claude Code: disabled \(claudeCode\.runtime = off\)/);
+  assert.match(v.out, /Result: PASS/);
 });

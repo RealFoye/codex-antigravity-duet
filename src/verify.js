@@ -1,6 +1,7 @@
 // `duet verify`: check that duet is installed and works the way each app will run it.
-// It starts the MCP server exactly as Codex's config and Antigravity's plugin say and
-// lists its tools. No model is called and no tokens are used.
+// It starts the MCP server exactly as each app's config says and lists its tools.
+// No model is called and no tokens are used. Respects Claude runtime isolation:
+// never executes native `claude` in Cage/off mode, never executes `cage` in native/off mode.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import { paths, duetServerProcesses } from './paths.js';
 import { runningShims, SHIM_VERSION } from './mcp-shim.js';
 import { describeTools, VERSION } from './mcp.js';
 import { AGENTS, installedAgents, peersOf, claudeBin, claudeInstalled } from './agents.js';
+import { resolveClaudePolicy } from './claude-policy.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
 import { codexInfo } from './status.js';
@@ -45,7 +47,7 @@ const scriptOf = (args = []) => args.find((a) => /duet\.js$/.test(a));
 const short = (p) => p.replace(os.homedir(), '~');
 
 /** Check one side's MCP server definition: the script exists, it starts, it offers every configured ask_<peer>. */
-async function checkServer(label, def, wanted) {
+async function checkServer(label, def, wanted, forbidden = []) {
   if (!def?.command) return { status: 'fail', name: label, detail: 'no duet MCP server is configured', fix: REINSTALL };
   const script = scriptOf(def.args);
   if (script && !fs.existsSync(script)) {
@@ -58,6 +60,8 @@ async function checkServer(label, def, wanted) {
     const tools = await toolsOf(def);
     const missing = wanted.find((tool) => !tools.includes(tool));
     if (missing) return { status: 'fail', name: label, detail: `it started but does not offer ${missing} (tools: ${tools.join(', ')})`, fix: REINSTALL };
+    const leaked = forbidden.find((tool) => tools.includes(tool));
+    if (leaked) return { status: 'fail', name: label, detail: `it unexpectedly exposes forbidden tool "${leaked}" (tools: ${tools.join(', ')})`, fix: REINSTALL };
     return { status: 'ok', name: label, detail: `starts and offers ${wanted[0]} and ${tools.length - 1} more tools` };
   } catch (e) {
     return { status: 'fail', name: label, detail: `it does not start: ${e.message.split('\n')[0]}`, fix: `run "${def.command} ${(def.args || []).join(' ')}" to see the error` };
@@ -89,8 +93,6 @@ export async function serversNeedingRestart() {
       continue;
     }
     if (!s.served) continue;
-    // A server still on an older version switches at the app's next duet call (and tells the app to
-    // reload its tools then): nothing to do. Only an app that was told and did not reload needs a restart.
     if (s.version !== VERSION) continue;
     try { hashes[s.side] ??= (await describeTools(s.side)).hash; } catch { continue; }
     if (s.served !== hashes[s.side] && !out.some((o) => o.name.startsWith(`${APP_NAME[s.side] || s.side}:`))) {
@@ -104,6 +106,7 @@ export async function runChecks() {
   const checks = [];
   const add = (c) => { checks.push(c); return c; };
   const state = loadState();
+  const policy = resolveClaudePolicy(state);
 
   // Node.js
   const [maj, min] = process.versions.node.split('.').map(Number);
@@ -111,13 +114,18 @@ export async function runChecks() {
     ? { status: 'ok', name: 'Node.js', detail: process.versions.node }
     : { status: 'fail', name: 'Node.js', detail: `${process.versions.node} is too old`, fix: `install Node.js ${MIN_NODE.join('.')} or newer` });
 
+  if (policy.corrupt) {
+    add({ status: 'fail', name: 'Configuration', detail: policy.corrupt, fix: 'repair or back up ~/.duet/state.json, then run node bin/duet.js install' });
+  }
+
   // duet's own database
   try { hub().countOpen('codex'); add({ status: 'ok', name: 'Task database', detail: short(paths.hubDb) }); } catch (e) {
     add({ status: 'fail', name: 'Task database', detail: `${short(paths.hubDb)}: ${e.message}`, fix: `check that ${short(paths.duetHome)} is writable` });
   }
 
-  const selected = AGENTS.filter((a) => state.bridge[a]);
-  const wanted = (agent) => peersOf(agent, selected).map((peer) => `ask_${peer}`);
+  const selected = AGENTS.filter((a) => state.bridge[a] && !(a === 'claude' && policy.effectiveRuntime === 'off'));
+  const wanted = (agent) => peersOf(agent, selected, state).map((peer) => `ask_${peer}`);
+  const forbidden = () => (policy.effectiveRuntime === 'off' ? ['ask_claude'] : []);
   if (!selected.length) {
     add({ status: 'fail', name: 'duet', detail: 'not installed on either side yet', fix: REINSTALL });
   } else if (selected.length < 2) {
@@ -133,7 +141,7 @@ export async function runChecks() {
       : { status: 'fail', name: 'Codex', detail: cx.error, fix: 'install Codex (the CLI, or the Codex / ChatGPT app), or set DUET_CODEX_BIN to its codex binary' });
     const cfg = readCodexConfig();
     if (!cfg.ok) add({ status: 'fail', name: 'Codex config', detail: cfg.error, fix: `fix ${short(paths.codexConfig)} by hand, then "${REINSTALL}"` });
-    else add(await checkServer('Codex: duet MCP server', cfg.data.mcp_servers?.duet, wanted('codex')));
+    else add(await checkServer('Codex: duet MCP server', cfg.data.mcp_servers?.duet, wanted('codex'), forbidden()));
     const md = fs.existsSync(paths.codexAgentsMd) ? fs.readFileSync(paths.codexAgentsMd, 'utf8') : '';
     add(/## duet: .* bridge/.test(md)
       ? { status: 'ok', name: 'Codex: rules', detail: `${short(paths.codexAgentsMd)} tells Codex when to use duet` }
@@ -144,15 +152,13 @@ export async function runChecks() {
   if (state.bridge.antigravity) {
     let def = null;
     try { def = JSON.parse(fs.readFileSync(path.join(paths.agPluginDir, 'mcp_config.json'), 'utf8')).mcpServers?.bridge; } catch { /* missing */ }
-    add(await checkServer('Antigravity: duet plugin', def, wanted('antigravity')));
+    add(await checkServer('Antigravity: duet plugin', def, wanted('antigravity'), forbidden()));
     add(fs.existsSync(path.join(paths.agPluginDir, 'rules', 'duet-bridge.md'))
       ? { status: 'ok', name: 'Antigravity: rules', detail: 'the plugin tells Antigravity when to use duet' }
       : { status: 'warn', name: 'Antigravity: rules', detail: 'the plugin has no duet rule', fix: REINSTALL });
     const app = findApp();
     const agy = agyInstalled() ? await agyVersion() : null;
     if (app) {
-      // duet drives the app through the local interface the app opens for its own client. It is not
-      // a published API, so check that it still answers the way duet expects (an app update may change it).
       try {
         await rpc(app, 'ListProjects', {}, { timeoutMs: 10000 });
         const { models } = await appModels(app);
@@ -166,18 +172,57 @@ export async function runChecks() {
     else add({ status: 'warn', name: 'Antigravity app', detail: 'not running, and the agy CLI is not installed: tasks for Antigravity cannot run until one of them is there', fix: `open the Antigravity app (or install its CLI: ${AGY_INSTALL})` });
   }
 
-  // Claude Code
-  if (state.bridge.claude) {
-    if (!claudeInstalled()) add({ status: 'fail', name: 'Claude Code', detail: `the claude command was not found (${claudeBin()})`, fix: 'install Claude Code, or set DUET_CLAUDE_BIN to it, or leave Claude out: node bin/duet.js install --agents codex,antigravity' });
-    else {
-      let def = null;
-      try { def = JSON.parse(fs.readFileSync(paths.claudeJson, 'utf8')).mcpServers?.duet; } catch { /* missing */ }
-      add(await checkServer('Claude Code: duet MCP server', def, wanted('claude')));
+  // Claude Code — strictly isolated by selected runtime.
+  if (policy.effectiveRuntime === 'off') {
+    add({ status: 'ok', name: 'Claude Code', detail: 'disabled (claudeCode.runtime = off); neither native Claude nor Cage is used' });
+  } else if (state.bridge.claude) {
+    if (policy.effectiveRuntime === 'cage') {
+      const { inspectCage } = await import('./cage.js');
+      const { inspectCagePlugin } = await import('./cage-plugin.js');
+      const profile = policy.cage?.profile || null;
+      add({ status: 'ok', name: 'Claude Code: runtime', detail: `Cage (isolated Linux environment${policy.cage?.account ? `, account: ${policy.cage.account}` : ''})` });
+      const cage = inspectCage({ profile });
+      if (!cage.installed) {
+        add({ status: 'fail', name: 'Claude Code: Cage', detail: cage.error, fix: 'install Claude Cage, or change runtime with `node bin/duet.js claude-runtime`' });
+      } else if (!cage.ready) {
+        add({ status: 'warn', name: 'Claude Code: Cage', detail: `${cage.error || 'not ready'} (cage ${cage.version || 'unknown'})`, fix: cage.accountLocked ? 'unlock Claude Cage' : 'start Claude Cage (`cage start`)' });
+      } else {
+        add({ status: 'ok', name: 'Claude Code: Cage', detail: `reachable and ready (cage ${cage.version || 'unknown'}, ${cage.projects.length} authorized shared project(s))` });
+      }
+      const plug = inspectCagePlugin({ profile });
+      if (!plug.installed) {
+        add({ status: 'warn', name: 'Claude Code: Cage host plugin', detail: `not installed (${short(plug.dir)}); Cage → host handoff is unavailable until installed`, fix: 'run "node bin/duet.js cage-plugin preview" then "node bin/duet.js cage-plugin install --yes"' });
+      } else if (!plug.valid || !plug.pointsToCurrentCli) {
+        add({ status: 'fail', name: 'Claude Code: Cage host plugin', detail: plug.error, fix: 'run "node bin/duet.js cage-plugin install --yes"' });
+      } else {
+        // Start the restricted cage-mcp server using a temporary directory to verify its tool allowlist.
+        const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-cage-verify-'));
+        try {
+          const srv = plug.manifest.contributes.mcpServers.find((s) => s.id === 'duet');
+          const cmd = srv.command.map((a) => (a === '${PROJECT_DIR}' ? probeDir : a));
+          const def = { command: cmd[0], args: cmd.slice(1) };
+          const forbiddenCage = ['ask_claude', 'set_codex_model', 'set_antigravity_model', 'set_claude_model', 'task_apply', 'task_discard', 'send_message', 'read_inbox', 'bridge_status'];
+          add(await checkServer('Claude Code: Cage host plugin', def, wanted('claude'), forbiddenCage));
+        } finally {
+          fs.rmSync(probeDir, { recursive: true, force: true });
+        }
+      }
+      add(policy.cage?.verifiedAt
+        ? { status: 'ok', name: 'Claude Code: Cage live check', detail: `verified at ${policy.cage.verifiedAt}` }
+        : { status: 'warn', name: 'Claude Code: Cage live check', detail: 'live 6-way communication not verified yet', fix: 'run a live verification on a blank shared project after installing the Cage plugin' });
+    } else if (policy.ambiguous || policy.effectiveRuntime !== 'native') {
+      add({ status: 'fail', name: 'Claude Code: runtime', detail: policy.ambiguousReason || 'No explicit Claude Code runtime has been chosen yet.', fix: 'run "node bin/duet.js claude-runtime native|cage|off --yes"' });
+    } else {
+      // Confirmed native Claude Code: never touches Cage.
+      if (!claudeInstalled(state)) add({ status: 'fail', name: 'Claude Code', detail: `the claude command was not found (${claudeBin(state)})`, fix: 'install Claude Code, set DUET_CLAUDE_BIN, switch to Cage (`node bin/duet.js claude-runtime cage`), or leave Claude out: node bin/duet.js install --agents codex,antigravity' });
+      else {
+        let def = null;
+        try { def = JSON.parse(fs.readFileSync(paths.claudeJson, 'utf8')).mcpServers?.duet; } catch { /* missing */ }
+        add(await checkServer('Claude Code: duet MCP server', def, wanted('claude')));
+      }
     }
   }
 
-  // The duet servers the apps run. Since 0.7 they run every call with the current code, so an
-  // update needs no restart; older ones, or a newer shim, do.
   for (const o of await serversNeedingRestart()) add(o);
 
   // Leftovers of cxag, duet's old name
@@ -204,11 +249,17 @@ export function formatChecks(checks) {
   } else {
     lines.push(`Result: PASS${warns ? ` (${warns} warning${warns > 1 ? 's' : ''})` : ''}`);
     lines.push('');
-    const selected = installedAgents();
+    const state = loadState();
+    const policy = resolveClaudePolicy(state, { checkPref: false });
+    const selected = installedAgents(state);
     const next = [];
     if (selected.includes('codex')) next.push('open a new Codex conversation');
     if (selected.includes('antigravity')) next.push('Antigravity loads the plugin by itself');
-    if (selected.includes('claude')) next.push('start a new Claude Code session');
+    if (selected.includes('claude')) {
+      next.push(policy.effectiveRuntime === 'cage'
+        ? 'enable the duet host plugin in Cage and open an authorized project'
+        : 'start a new Claude Code session');
+    }
     lines.push(`Next: ${next.join('; ')}.`);
     const from = selected.includes('antigravity') ? 'antigravity' : 'codex';
     const to = selected.find((agent) => agent !== from);

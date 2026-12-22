@@ -9,35 +9,45 @@ import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import { delegate, followUp, waitFor, cancel, refresh, describe, applyTask, discardTask, maxRounds, awaitCommand, MAX_WAIT_SECONDS } from './tasks.js';
 import { PRETTY as pretty, SESSION_WORD, peersOf, installedAgents } from './agents.js';
+import { resolveClaudePolicy, antigravityClaudeAllowed } from './claude-policy.js';
 import { quotaStopPct } from './usage.js';
 import { findApp, appModels } from './ag-app.js';
 import { statusReport } from './status.js';
 import { getChoice, setChoice, formatOptions, describeChoice, claudeRoutes } from './models.js';
 
-export const VERSION = '0.8.1';
+export const VERSION = '0.9.0';
 export const askTool = (peer) => `ask_${peer}`;
 export const modelsTool = (peer) => `${peer}_models`;
 export const setModelTool = (peer) => `set_${peer}_model`;
 
 function instructions(me, peers) {
+  const policy = resolveClaudePolicy();
+  const agClaudeOk = antigravityClaudeAllowed();
   const names = peers.map((p) => pretty[p]);
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  const claudeLine = peers.includes('claude')
+    ? (policy.effectiveRuntime === 'cage'
+      ? '- Claude runs exclusively in the isolated Claude Cage Linux environment for authorized shared projects. Do not run host `claude` or substitute Antigravity Claude models. If Cage is unavailable or the project is not shared in Cage, report the reason to the user.'
+      : me === 'codex' && agClaudeOk
+        ? '- Claude can run in Claude Code (on the user\'s Claude plan) or, as an independent provider from Codex, as a Claude model inside Antigravity (on Antigravity\'s quota); the first ask_claude shows both and lets the user choose; set_claude_model changes it.'
+        : '')
+    : '';
   const lines = [
     `duet connects you (${pretty[me]}) with ${list}: ${peers.length > 1 ? 'other coding agents' : 'another coding agent'} on this machine.`,
     ...peers.map((p) => `- ${askTool(p)}: whenever the user mentions ${pretty[p]} ("let ${pretty[p]} ...", "ask ${pretty[p]}", "让 ${pretty[p]}…", "交给 ${pretty[p]}"), hand it the task with this tool. It works in the background in the folder you give, read-only unless you pass allow_edits. Returns a task_id at once; then call task_wait for the result. Do not drive ${pretty[p]}'s CLI or app yourself.`),
-    peers.includes('claude') && me === 'codex' ? '- Claude can run in Claude Code (on the user\'s Claude plan) or as a Claude model inside Antigravity (on Antigravity\'s quota). The first ask_claude shows both and lets the user choose; set_claude_model changes it.' : '',
+    claudeLine,
     '- Write the prompt as a brief (the other agent cannot see your conversation): the user\'s request in their own words; the goal; what not to touch; how it will be checked (acceptance criteria); and facts you have confirmed (no guesses). One main goal per task.',
     '- check: when there is a command that shows whether the work is right (npm test, pytest, cargo test, go test …), pass it as check. duet runs it after the work is done, in Codex\'s sandbox, and adds PASSED/FAILED and the output to the result, so you review with evidence, not just the other agent\'s word.',
     '- task_followup: continue the same session (the other agent keeps its context), e.g. to discuss or challenge its answer over several rounds.',
-    `- Models: the first time, ${askTool(peers[0])}${peers.length > 1 ? ' (or any ask_ tool)' : ''} does not start; it lists that agent's models and thinking levels${peers.includes('antigravity') || (peers.includes('claude') && me === 'codex') ? ', with how much quota each Antigravity model has left' : ''}. Show them to the user, let the user choose, save the choice with the set_<agent>_model tool, then ask again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call set_<agent>_model; <agent>_models shows the options.`,
+    `- Models: the first time, ${askTool(peers[0])}${peers.length > 1 ? ' (or any ask_ tool)' : ''} does not start; it lists that agent's models and thinking levels${peers.includes('antigravity') || (peers.includes('claude') && me === 'codex' && agClaudeOk) ? ', with how much quota each Antigravity model has left' : ''}. Show them to the user, let the user choose, save the choice with the set_<agent>_model tool, then ask again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call set_<agent>_model; <agent>_models shows the options.`,
     '- Review loops ("let it write, you review"): call the ask_ tool with isolate: true. The other agent works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.',
     `- Round limit: one conversation (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.`,
     peers.includes('codex') ? `- Codex limits: results show the tokens each task used and how much of Codex's limits it took. When a limit is ${quotaStopPct()}% used, duet stops handing work to Codex (also mid-task); tell the user and go on only with their words as user_approval, or resume_after_reset.` : '',
-    peers.includes('antigravity') || (peers.includes('claude') && me === 'codex') ? '- Antigravity quota is per model: when the chosen one has none left, duet uses the user\'s fallback model or stops and lists the models that still have quota; tell the user and ask.' : '',
+    peers.includes('antigravity') || (peers.includes('claude') && me === 'codex' && agClaudeOk) ? '- Antigravity quota is per model: when the chosen one has none left, duet uses the user\'s fallback model or stops and lists the models that still have quota; tell the user and ask.' : '',
     '- Results show the tokens each task used. A task stops by itself after 60 minutes, after 20 quiet minutes, or when it runs the same command over and over (timeout_minutes changes the first).',
     '- Waiting costs tokens: every task_wait call is a model turn. After handing a task over, run the await command the result gives you in the background (your terminal tool\'s background mode) and you are told when it ends, with no model calls in between. Without background commands, use task_wait with a long wait_seconds.',
     '- task_wait / task_list / task_cancel: follow tasks you handed over.',
-    `- send_message / read_inbox: short notes between the agents, no task attached.`,
+    '- send_message / read_inbox: short notes between the agents, no task attached.',
     'If your prompt starts with "[duet task <id>]", the task was handed to you: just do it; your final answer goes back automatically.',
   ];
   return lines.filter(Boolean).join('\n');
@@ -47,7 +57,7 @@ const text = (s) => ({ content: [{ type: 'text', text: s }] });
 
 /** Ask the Antigravity app for fresh per-model quota before listing its models (best effort). */
 async function refreshAgQuota(peer) {
-  if (peer !== 'antigravity' && peer !== 'claude') return;
+  if (peer !== 'antigravity' && !(peer === 'claude' && antigravityClaudeAllowed())) return;
   const app = findApp();
   if (app) { try { await appModels(app); } catch { /* the list shows without quota */ } }
 }
@@ -129,7 +139,7 @@ export function buildServer(me, peers = peersOf(me)) {
       user_approval: approvalArg,
       resume_after_reset: resumeArg,
       allow_edits: z.boolean().optional().describe('Default: same as the earlier task.'),
-      model: z.string().optional().describe(`One-off model override; normally the user's current choice is used.`),
+      model: z.string().optional().describe('One-off model override; normally the user\'s current choice is used.'),
       effort: z.string().optional().describe('One-off thinking level override.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional(),
     },
@@ -215,9 +225,17 @@ export function buildServer(me, peers = peersOf(me)) {
 }
 
 function registerPeerTools(server, me, peer, readOnly) {
+  const policy = resolveClaudePolicy();
+  const agClaudeOk = antigravityClaudeAllowed();
+  const claudeDesc = policy.effectiveRuntime === 'cage'
+    ? ' Claude runs in the isolated Claude Cage Linux environment for authorized shared projects (see claude_models).'
+    : agClaudeOk
+      ? ' Claude runs in Claude Code or, as an independent provider, as a Claude model inside Antigravity (see claude_models).'
+      : ' Claude runs in Claude Code (see claude_models).';
+
   server.registerTool(askTool(peer), {
     title: `Ask ${pretty[peer]} to do something`,
-    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session.${peer === 'claude' ? ' Claude runs in Claude Code or as a Claude model inside Antigravity, as the user chose (see claude_models).' : ` The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`}`,
+    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session.${peer === 'claude' ? claudeDesc : ` The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`}`,
     inputSchema: {
       prompt: z.string().describe(`A brief for ${pretty[peer]}, which cannot see your conversation: the user's request in their own words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).`),
       cwd: z.string().optional().describe(`Absolute path of the user's project folder to work in (not your own scratch folder, unless the files are only there). The session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
@@ -230,11 +248,22 @@ function registerPeerTools(server, me, peer, readOnly) {
       resume_after_reset: resumeArg,
       title: z.string().optional().describe('Short title for the task list.'),
       model: z.string().optional().describe(`Only for a one-off override; normally omit it and the user's chosen ${pretty[peer]} model is used (see ${modelsTool(peer)}).`),
-      effort: z.string().optional().describe(`One-off thinking level override; normally omit it.`),
+      effort: z.string().optional().describe('One-off thinking level override; normally omit it.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe('Wait this long for the result before returning (default 0).'),
     },
   }, safe(async (a, extra) => {
-    if (!getChoice(peer)) {
+    if (peer === 'claude') {
+      const r = claudeRoutes(me);
+      if (r.error) throw new Error(r.error);
+      if (r.runtime === 'off' || !r.chosen) {
+        throw new Error('Claude is disabled or has no valid runtime selected. Choose one with `node bin/duet.js claude-runtime native|cage|off`.');
+      }
+    }
+    const existingChoice = getChoice(peer);
+    const usableChoice = peer === 'claude' && resolveClaudePolicy().effectiveRuntime === 'cage' && existingChoice?.via === 'antigravity'
+      ? null
+      : existingChoice;
+    if (!usableChoice) {
       if (!a.model && !a.effort) {
         await refreshAgQuota(peer);
         return text([
@@ -247,8 +276,10 @@ function registerPeerTools(server, me, peer, readOnly) {
       }
       setChoice(peer, { model: a.model, effort: a.effort, me }); // the first explicit choice becomes the default
     }
-    // "Claude" runs either in Claude Code or as a Claude model inside Antigravity, as the user chose.
     const route = peer === 'claude' ? claudeRoutes(me).chosen : null;
+    if (peer === 'claude' && route === 'antigravity' && !antigravityClaudeAllowed()) {
+      throw new Error('Antigravity Claude provider is disabled by your current Claude runtime policy.');
+    }
     const to = route === 'antigravity' ? 'antigravity' : peer;
     const model = route === 'antigravity' ? (a.model || getChoice('claude')?.model) : a.model;
     const task = await delegate({ from: me, to, as: peer === 'claude' && to !== 'claude' ? 'claude' : undefined, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model, effort: a.effort ?? (route === 'antigravity' ? getChoice('claude')?.effort : undefined), check: a.check, allowed_paths: a.allowed_paths, timeout_minutes: a.timeout_minutes, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
@@ -271,14 +302,13 @@ function registerPeerTools(server, me, peer, readOnly) {
       effort: z.string().optional().describe('Thinking level, e.g. low, medium, high, xhigh, max; omit or "default" for the model\'s default.'),
       fallback: z.string().optional().describe(peer === 'codex'
         ? 'A model to note as the fallback; "none" removes it. Only when the user asked for it.'
-        : `A model to switch to automatically when the chosen one's quota is used up${peer === 'antigravity' ? ' (e.g. a Claude model when Gemini runs out)' : ' or it is overloaded'}. Only when the user asked for it. "none" removes it.`),
-      ...(peer === 'claude' && me === 'codex' ? { via: z.enum(['claude-code', 'antigravity']).optional().describe('Where Claude runs: "claude-code" (the user\'s Claude plan) or "antigravity" (a Claude model in Antigravity, on its quota). Normally follows from the model chosen.') } : {}),
+        : `A model to switch to automatically when the chosen one's quota is used up${peer === 'antigravity' && agClaudeOk ? ' (e.g. a Claude model when Gemini runs out)' : ' or it is overloaded'}. Only when the user asked for it. "none" removes it.`),
+      ...(peer === 'claude' && me === 'codex' && agClaudeOk ? { via: z.enum(['claude-code', 'antigravity']).optional().describe('Where Claude runs: "claude-code" (the user\'s Claude plan) or "antigravity" (an independent Claude model in Antigravity, on its quota). Normally follows from the model chosen.') } : {}),
     },
   }, safe(async (a) => {
     setChoice(peer, { model: a.model, effort: a.effort, fallback: a.fallback, via: a.via, me });
     return text(`Saved. ${pretty[peer]} will now use: ${describeChoice(peer)}.`);
   }));
-
 }
 
 /** Run the tool server directly over stdio (tests and debugging; the apps start the shim, src/mcp-shim.js). */

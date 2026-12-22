@@ -33,7 +33,8 @@ Already have the dependencies? Run just the last line. The original button stays
 | **Antigravity → Codex** | Say "ask Codex to review …" in Antigravity. duet starts a Codex conversation in the background, and the result comes back to Antigravity on its own. |
 | **Codex → Antigravity** | Ask Codex to hand a task to Antigravity. Duet returns the result to Codex whether the task ran in the app or via the CLI. |
 | **Claude too: any two, or all three** | Set duet up for the agents you use: Codex + Antigravity, Codex + Claude Code, Antigravity + Claude Code, or all three. Each app only gets tools for the others that are set up. |
-| **Claude on your plan, or on Antigravity's** | "Have Claude do it" runs either in Claude Code (your Claude plan) or as a Claude model inside Antigravity (Antigravity's quota). You choose once; without Claude Code it goes through Antigravity. |
+| **Claude runtime: native, Cage, or off** | Choose where Claude Code runs: native host Claude Code, an isolated Claude Cage (0.2.8+) Linux environment, or off. Changing it is user-level (`duet claude-runtime`) and never silently falls back across runtimes. |
+| **Claude Code vs. Antigravity Claude models** | Running Claude Code (native or Cage) is separate from using a Claude model inside Antigravity as an independent provider on Antigravity's quota. In `cage` or `off` mode, Antigravity Claude models are blocked while non-Claude Antigravity models work as usual. |
 | **Where to continue** | App-backed Codex and Antigravity tasks can appear in the receiving project. Antigravity CLI sessions do not appear in its desktop app. For Claude Code, use the resume command in the result. |
 | **Multi-round discussion** | `task_followup` continues the same conversation; the other agent remembers what was said, so the two can argue and correct each other. |
 | **Round limit** | After 5 rounds in one conversation (configurable), duet stops and the agent must report to you and ask whether to go on; only your OK buys another 5 rounds. Two AIs cannot talk in circles until your tokens are gone. |
@@ -105,16 +106,28 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 3. Install duet into the agents you use:
 
 ```bash
-node bin/duet.js install                                  # the agents found on this machine
-node bin/duet.js install --agents codex,antigravity,claude # or say which: any two, or all three
+node bin/duet.js install                                                          # the agents found on this machine
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime native # native host Claude Code
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime cage   # isolated Claude Cage (0.2.8+)
+node bin/duet.js install --agents codex,antigravity --claude-runtime off           # Codex + Antigravity only
 ```
+
+If Claude Code or Claude Cage is detected on the machine, duet never assumes a runtime from binary presence or a legacy MCP trace alone — pass `--claude-runtime native|cage|off` (or run `node bin/duet.js claude-runtime [native|cage|off] --yes`) to confirm explicitly. Changing the runtime only affects new tasks; cross-environment follow-ups are rejected.
 
 Running `install` again keeps your choice; `--agents` changes it. For each agent it sets up:
 
 - Adds a marked `[mcp_servers.duet]` block at the end of `~/.codex/config.toml` (backed up to `~/.duet/backups/` first; your own content and comments are left alone), with `default_tools_approval_mode = "approve"`, so Codex does not ask before every duet call.
-- Adds a marked rule block at the end of `~/.codex/AGENTS.md`: when the user mentions Antigravity, use duet.
+- Adds a marked rule block at the end of `~/.codex/AGENTS.md`: when the user mentions other configured agents, use duet.
 - Creates the Antigravity plugin `~/.gemini/config/plugins/duet/` (MCP server + rules), which Antigravity loads on its own, without a restart.
-- Adds the duet MCP server to Claude Code with its own `claude mcp add-json -s user duet …` (stored in `~/.claude.json`). Your `CLAUDE.md` is not touched: Claude gets its instructions from the MCP server itself. Claude Code asks once before using duet's tools; choose to always allow.
+- **Native Claude Code (`--claude-runtime native`)**: adds the duet MCP server with `claude mcp add-json -s user duet …` (in `~/.claude.json`), leaving `CLAUDE.md` untouched and never probing Cage.
+- **Claude Cage (`--claude-runtime cage`)**: never invokes native `claude` or modifies `~/.claude.json`. Host → Cage tasks verify authorized shared projects and account binding read-only before launching Cage. For Cage → host handoffs, preview and install the restricted host plugin:
+
+```bash
+node bin/duet.js cage-plugin preview
+node bin/duet.js cage-plugin install --yes
+```
+
+The Cage host plugin (`kind: "host"`) binds strictly to Cage's `${PROJECT_DIR}` and stable project identity, accepts only validated relative subdirectories, is read-only by default, and enforces server-side anti-recursion. Within the same authorized project, different sessions/windows share read access (`task_list`, `project_status`, and `task_wait` with full results, re-verified after waiting), while mutating actions (`task_followup`, `task_cancel`) separately require the originator's per-task `control_token` (or host-side CLI). Global model edits, `task_apply`/`task_discard`, and mailbox tools stay disabled from the VM. In Phase 1, `isolate: true` toward Cage Claude is explicitly refused (never downgraded to `allow_edits: true`).
 
 4. Check that it works:
 
@@ -254,7 +267,11 @@ duet rounds [N]                Show / set the rounds per conversation (default 5
 duet checks [allow|remove "…"] Commands a check may use
 duet verify                    Self-check: PASS / FAIL, with a fix for each problem
 duet update [--check]          Get the newest duet; verify flags any needed restart
-duet status                    Both sides' current state
+duet status [--no-probe]       Current state (--no-probe skips external CLI / app checks)
+duet claude-runtime [native|cage|off] [--cage-account NAME] [--yes]
+                               Show or switch where Claude Code runs
+duet cage-plugin <preview|install|remove> [--yes]
+                               Preview, install or remove the restricted Cage 0.2.8 host plugin
 duet send --to codex "note"
 duet inbox --as antigravity
 ```

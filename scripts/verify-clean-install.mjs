@@ -67,6 +67,7 @@ const env = {
   DUET_AGY_BIN: path.join(COPY, 'test', 'fixtures', 'fake-agy.mjs'),
   DUET_AG_DAEMON_DIR: path.join(TMP, 'no-app'),
   DUET_CLAUDE_BIN: path.join(TMP, 'no-claude'),
+  DUET_CAGE_BIN: path.join(TMP, 'no-cage'),
 };
 for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED', 'NODE_TEST_CONTEXT']) delete env[k];
 run('duet install', process.execPath, ['bin/duet.js', 'install'], { env });

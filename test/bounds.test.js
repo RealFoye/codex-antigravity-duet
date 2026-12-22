@@ -26,10 +26,16 @@ before(async () => {
   process.env.DUET_CODEX_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs');
   process.env.DUET_AGY_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs');
   process.env.DUET_CLAUDE_BIN = path.join(ROOT, 'test', 'fixtures', 'fake-claude.mjs');
+  process.env.DUET_CAGE_BIN = path.join(HOME, 'no-cage');
   process.env.DUET_AG_DAEMON_DIR = path.join(HOME, 'no-app');
   for (const k of ['CODEX_HOME', 'DUET_HOME', 'DUET_DELEGATED', 'DUET_MAX_ROUNDS', 'DUET_TASK_TIMEOUT_MIN', 'DUET_IDLE_TIMEOUT_MIN', 'DUET_REPEAT_LIMIT']) delete process.env[k];
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.codex', 'config.toml'), 'model = "x"\n');
+  fs.mkdirSync(path.join(HOME, '.duet'), { recursive: true });
+  fs.writeFileSync(path.join(HOME, '.duet', 'state.json'), JSON.stringify({
+    bridge: { codex: true, antigravity: true, claude: true },
+    claudeCode: { runtime: 'native', source: 'explicit' },
+  }));
   fs.mkdirSync(path.join(WORK, 'src'), { recursive: true });
   git('init', '-q');
   git('config', 'user.email', 'test@example.com');

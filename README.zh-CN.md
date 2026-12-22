@@ -33,7 +33,8 @@ node scripts/demo.mjs
 | **Antigravity → Codex** | 在 Antigravity 里说「让 Codex 审查一下……」，duet 在后台开一个 Codex 对话去做，结果自动回到 Antigravity。 |
 | **Codex → Antigravity** | 在 Codex 里说「交给 Antigravity……」。无论任务通过 App 还是命令行运行，结果都会返回 Codex。 |
 | **也支持 Claude：任选两个或三个** | 按你实际用的装：Codex + Antigravity、Codex + Claude Code、Antigravity + Claude Code，或者三个都装。每个 App 里只出现装上的对方的工具。 |
-| **Claude 用谁的额度由你选** | “让 Claude 做”可以走 Claude Code（你的 Claude 套餐额度），也可以走 Antigravity 里的 Claude 模型（Antigravity 的额度）。选一次就记住；没装 Claude Code 时自动走 Antigravity。 |
+| **Claude 运行位置：原生 / Cage / 关闭** | 由你决定 Claude Code 在哪里运行：本机原生、Claude Cage（0.2.8+）隔离环境，或暂不启用。配置保存在本机用户目录（`duet claude-runtime`），不可用时明确报错，不跨环境静默回退。 |
+| **Claude Code 与 Antigravity Claude 分离** | “Claude Code 在哪里运行”与“是否借用 Antigravity 里的 Claude 模型（独立提供方，走 Antigravity 额度）”相互独立。选择 `cage` 或 `off` 时会屏蔽 Antigravity 里的 Claude 模型，Antigravity 的非 Claude 模型不受影响。 |
 | **在哪儿接着聊** | 通过 App 派给 Codex 或 Antigravity 的任务可以在接收方项目里查看。通过命令行运行的 Antigravity 会话不显示在桌面端，Claude Code 会话可按结果中的命令恢复。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
@@ -105,16 +106,28 @@ curl -fsSL https://antigravity.google/cli/install.sh | bash
 3. 把 duet 装进你用的 agent：
 
 ```bash
-node bin/duet.js install                                  # 装进这台电脑上找到的 agent
-node bin/duet.js install --agents codex,antigravity,claude # 或者指定：任选两个，或三个都装
+node bin/duet.js install                                                          # 装进这台电脑上找到的 agent
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime native # 本机原生 Claude Code
+node bin/duet.js install --agents codex,antigravity,claude --claude-runtime cage   # Claude Cage 隔离环境（0.2.8+）
+node bin/duet.js install --agents codex,antigravity --claude-runtime off           # 仅连接 Codex 和 Antigravity
 ```
+
+无论本机仅检测到原生 Claude Code、仅检测到 Claude Cage，还是两者都在（或仅有旧版 MCP 注册痕迹），duet 都不会靠检测结果替你猜测，需显式传入 `--claude-runtime native|cage|off`（或运行 `node bin/duet.js claude-runtime [native|cage|off] --yes`）确认。随时可以查看或切换；切换只影响新任务，跨环境追问会被拒绝并提示新开会话。
 
 再运行 `install` 会保持你之前的选择；用 `--agents` 可以改。对每个 agent 会做这些事：
 
 - 在 `~/.codex/config.toml` 末尾加一段带标记的 `[mcp_servers.duet]`（写之前备份到 `~/.duet/backups/`，原有内容和注释不动），并设置 `default_tools_approval_mode = "approve"`，Codex 调用 duet 时不再每次询问。
-- 在 `~/.codex/AGENTS.md` 末尾加一段带标记的规则：用户提到 Antigravity 时用 duet。
+- 在 `~/.codex/AGENTS.md` 末尾加一段带标记的规则：按已启用的助手生成对应指引。
 - 新建 Antigravity 插件 `~/.gemini/config/plugins/duet/`（MCP 服务器 + 规则），Antigravity 自动加载，不用重启。
-- 用 Claude Code 自带的 `claude mcp add-json -s user duet …` 把 duet 加进 Claude Code（存在 `~/.claude.json` 里）。不改你的 `CLAUDE.md`：Claude 的使用说明由 duet 工具自己提供。Claude Code 第一次用 duet 的工具时会问一次，选“总是允许”即可。
+- **本机原生模式（`--claude-runtime native`）**：用 `claude mcp add-json -s user duet …` 把 duet 写入 `~/.claude.json`，不改 `CLAUDE.md`，也绝不探测或调用 Cage。
+- **Cage 隔离模式（`--claude-runtime cage`）**：绝不执行本机 `claude` 或修改 `~/.claude.json`。宿主机 → Cage 启动前先以只读方式核验项目已授权共享及账号绑定（绝不自动共享目录，也不回落到本机 Claude 或 Antigravity Claude）。Cage → 宿主机通过受限主机插件接入：
+
+```bash
+node bin/duet.js cage-plugin preview
+node bin/duet.js cage-plugin install --yes
+```
+
+该主机插件（`kind: "host"`）严格绑定 Cage 传入的 `${PROJECT_DIR}` 与稳定项目身份，只接受经校验的相对子目录，默认只读，并在服务端强制防递归转派。同一授权项目内的不同窗口/会话可共享只读查看（`task_list`、`project_status` 以及读取完整结果正文的 `task_wait`，长等待返回前会复核项目授权）；而 `task_followup` 与 `task_cancel` 等修改操作需单独凭发起者 `control_token`（或宿主机终端）授权。修改全局模型、`task_apply`/`task_discard` 和信箱工具在第一阶段默认关闭。发往 Cage Claude 的 `isolate: true` 在第一阶段会明确拒绝（不会降级成 `allow_edits: true` 直接改原文件）。
 
 4. 检查装好了没有：
 
@@ -254,7 +267,11 @@ duet rounds [N]                查看 / 设置每个会话最多来回几轮（�
 duet checks [allow|remove "…"] 验收命令允许用哪些命令
 duet verify                    自检：给出 PASS / FAIL，每个问题附解决办法
 duet update [--check]          更新到最新版本；是否重启以 verify 提示为准
-duet status                    两边的当前状态
+duet status [--no-probe]       查看当前状态（--no-probe 跳过外部 CLI 与本机应用探测）
+duet claude-runtime [native|cage|off] [--cage-account 账号] [--yes]
+                               查看或切换 Claude Code 的运行位置
+duet cage-plugin <preview|install|remove> [--yes]
+                               预览、安装或移除受限的 Cage 0.2.8 主机插件
 duet send --to codex "留言"
 duet inbox --as antigravity
 ```

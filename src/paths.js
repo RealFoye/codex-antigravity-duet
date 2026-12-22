@@ -45,6 +45,13 @@ export const paths = {
   get jobsDir() { return path.join(this.duetHome, 'jobs'); },
   get backupsDir() { return path.join(this.duetHome, 'backups'); },
   get stateFile() { return path.join(this.duetHome, 'state.json'); },
+  get cageActiveDir() { return path.join(this.duetHome, 'cage-active'); },
+
+  // Claude Cage (user-level profile; only read when Cage runtime is selected or inspected)
+  get cageConfig() { return process.env.CLAUDE_CAGE_CONFIG || path.join(home(), '.claude-cage', 'config.json'); },
+  get cageHome() { return path.dirname(this.cageConfig); },
+  get cagePluginsDir() { return path.join(this.cageHome, 'plugins'); },
+  get cagePluginDir() { return path.join(this.cagePluginsDir, 'duet-host-bridge'); },
 
   // Codex
   get codexHome() { return process.env.CODEX_HOME || path.join(home(), '.codex'); },

@@ -16,6 +16,7 @@ import { fromAntigravity, when } from './usage.js';
 import { checkTask } from './check.js';
 import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaOf } from './ag-app.js';
 import { isReadOnlyCommand } from './readonly-cmd.js';
+import { antigravityClaudeAllowed, isClaudeModelName, assertAntigravityModelAllowed } from './claude-policy.js';
 
 const execFileP = promisify(execFile);
 import { PRETTY as NAMES } from './agents.js';
@@ -144,6 +145,19 @@ async function runAgyAppTask(task, app) {
     const r = resolveAppModel(catalog, { slug: opts.model, effort: opts.effort }, agyNames());
     model = r.model || catalog.default || catalog.models[0]?.model || null;
     note = r.note;
+    if (!antigravityClaudeAllowed()) {
+      const pickedEntry = catalog.models.find((m) => m.model === model);
+      if (isClaudeModelName(opts.model) || isClaudeModelName(pickedEntry?.label) || isClaudeModelName(model)) {
+        const nonClaude = catalog.models.find((m) => !isClaudeModelName(m.label) && !isClaudeModelName(m.model));
+        if (!opts.model && nonClaude) {
+          model = nonClaude.model;
+        } else {
+          assertAntigravityModelAllowed(opts.model || pickedEntry?.label || model);
+        }
+      }
+    }
+  } else if (opts.model) {
+    assertAntigravityModelAllowed(opts.model);
   }
   h.updateTask(taskId, { meta: { runner_pid: process.pid, backend: 'app', model: opts.model || 'default', ...(note ? { model_note: note } : {}) } });
 
@@ -218,6 +232,7 @@ async function runAgyAppTask(task, app) {
 
 /** With the agy CLI, headless: read-only tasks in plan mode, edit tasks in auto mode. */
 async function runAgyCliTask(task) {
+  assertAntigravityModelAllowed(task.options?.model);
   const h = hub();
   const taskId = task.id;
   const dir = jobDir(taskId);

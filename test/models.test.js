@@ -18,6 +18,8 @@ const env = {
   ...process.env, HOME,
   DUET_CODEX_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-codex.mjs'),
   DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'),
+  DUET_CLAUDE_BIN: path.join(HOME, 'no-claude'),
+  DUET_CAGE_BIN: path.join(HOME, 'no-cage'),
 };
 delete env.CODEX_HOME;
 delete env.DUET_DELEGATED;
@@ -112,4 +114,20 @@ test('CLI: models and model commands', () => {
   assert.match(cli('models', '--for', 'antigravity'), /agy-model-a-high/);
   assert.match(cli('model', '--for', 'antigravity', 'agy-model-a-high'), /will now use: agy-model-a-high\./);
   assert.match(cli('status'), /Antigravity[\s\S]*Model for tasks: agy-model-a-high/);
+});
+
+test('disabling Antigravity Claude models blocks direct selection and fallback while keeping non-Claude models working', async () => {
+  cli('claude-runtime', 'off', '--yes');
+  try {
+    assert.doesNotMatch(cli('models', '--for', 'antigravity'), /claude-sonnet/i);
+    const badDirect = await cx.callTool({ name: 'set_antigravity_model', arguments: { model: 'claude-sonnet-5-5-medium' } });
+    assert.ok(badDirect.isError);
+    assert.match(textOf(badDirect), /blocked|disabled/i);
+    const badFb = await cx.callTool({ name: 'set_antigravity_model', arguments: { model: 'agy-model-a-low', fallback: 'claude-sonnet-5-5-medium' } });
+    assert.ok(badFb.isError);
+    const ok = await cx.callTool({ name: 'set_antigravity_model', arguments: { model: 'agy-model-a-low', fallback: 'agy-model-b' } });
+    assert.ok(!ok.isError, textOf(ok));
+  } finally {
+    fs.rmSync(path.join(HOME, '.duet', 'state.json'), { force: true });
+  }
 });

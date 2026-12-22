@@ -15,12 +15,13 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ListToolsRequestSchema, CallToolRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-export const SHIM_VERSION = 2;
+export const SHIM_VERSION = 3;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'duet.js');
-export const serversDir = () => path.join(process.env.DUET_HOME || path.join(process.env.HOME || os.homedir(), '.duet'), 'servers');
+const duetHome = () => process.env.DUET_HOME || path.join(process.env.HOME || os.homedir(), '.duet');
+export const serversDir = () => path.join(duetHome(), 'servers');
 
-/** When duet's code last changed: the newest file in src/ and bin/, and the package files. */
+/** When duet's code or user-level runtime state last changed. */
 export function codeStamp() {
   let t = 0;
   const see = (f) => { try { t = Math.max(t, fs.statSync(f).mtimeMs); } catch { /* gone */ } };
@@ -29,6 +30,7 @@ export function codeStamp() {
   }
   see(path.join(ROOT, 'package.json'));
   see(path.join(ROOT, 'package-lock.json'));
+  see(path.join(duetHome(), 'state.json'));
   return t;
 }
 

@@ -64,10 +64,11 @@ const gitStatus = (dir) => {
  * ran=false (with a note) when it could not run safely.
  */
 export async function runCheck(command, dir) {
+  const envLabel = `host/${process.platform}`;
   const argv = parseCheck(command);
-  if (!fs.existsSync(dir)) return { command, ran: false, note: `the folder ${dir} is gone` };
+  if (!fs.existsSync(dir)) return { command, ran: false, env: envLabel, note: `the folder ${dir} is gone` };
   if (!sandboxAvailable(dir)) {
-    return { command, ran: false, note: `not run: this Codex (${codexBin()}) cannot run commands in its sandbox (\`codex sandbox\`); update Codex` };
+    return { command, ran: false, env: envLabel, note: `not run: this Codex (${codexBin()}) cannot run commands in its sandbox (\`codex sandbox\`); update Codex` };
   }
   const before = gitStatus(dir);
   const start = Date.now();
@@ -91,6 +92,7 @@ export async function runCheck(command, dir) {
     ran: true,
     ok: code === 0,
     exit: code,
+    env: envLabel,
     seconds: Math.round((Date.now() - start) / 100) / 10,
     output: tail(output, 40),
     note: [timedOut && `stopped after ${TIMEOUT_MS() / 1000}s`, changed && 'the check itself changed files in the folder (see git status)'].filter(Boolean).join('; ') || null,
@@ -100,8 +102,9 @@ export async function runCheck(command, dir) {
 /** The check's part of a task result. */
 export function formatCheck(c) {
   if (!c) return '';
-  if (!c.ran) return `\n\n[duet check] \`${c.command}\`: ${c.note}`;
-  const head = `[duet check] \`${c.command}\` ${c.ok ? 'PASSED' : 'FAILED'} (exit ${c.exit ?? 'none'}, ${c.seconds}s, in Codex's sandbox: no network, writes only in the folder)${c.note ? `; ${c.note}` : ''}`;
+  const where = c.env ? ` [env: ${c.env}]` : '';
+  if (!c.ran) return `\n\n[duet check] \`${c.command}\`: ${c.note}${where}`;
+  const head = `[duet check] \`${c.command}\` ${c.ok ? 'PASSED' : 'FAILED'} (exit ${c.exit ?? 'none'}, ${c.seconds}s, in Codex's sandbox: no network, writes only in the folder)${where}${c.note ? `; ${c.note}` : ''}`;
   return `\n\n${head}\n\`\`\`text\n${c.output.trim() || '(no output)'}\n\`\`\``;
 }
 

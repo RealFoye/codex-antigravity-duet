@@ -19,7 +19,7 @@ function roundTrip(original) {
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "x"\n');
   if (original !== null) fs.writeFileSync(file, original);
   // Say which agents, and use stand-ins: the result must not depend on what this machine has installed.
-  const env = { ...process.env, HOME: home, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'), DUET_CLAUDE_BIN: path.join(home, 'no-claude') };
+  const env = { ...process.env, HOME: home, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: path.join(ROOT, 'test', 'fixtures', 'fake-agy.mjs'), DUET_CLAUDE_BIN: path.join(home, 'no-claude'), DUET_CAGE_BIN: path.join(home, 'no-cage') };
   delete env.CODEX_HOME;
   const run = (...a) => execFileSync(process.execPath, [CLI, ...a], { env, encoding: 'utf8' });
   run('install', '--agents', 'codex,antigravity');

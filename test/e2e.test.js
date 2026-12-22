@@ -42,9 +42,10 @@ trust_level = "trusted"
 `;
 const ORIGINAL_AGENTS = '# My Codex rules\nAlways answer in Chinese.\n';
 
-// No Claude Code here (the real one may be installed on this machine): these tests are about Codex and Antigravity.
+// No Claude Code or Cage here (real ones may be installed on this machine): these tests are about Codex and Antigravity.
 const NO_CLAUDE = path.join(HOME, 'no-claude', 'claude');
-const env = { ...process.env, HOME, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: FAKE_AGY, DUET_CLAUDE_BIN: NO_CLAUDE };
+const NO_CAGE = path.join(HOME, 'no-cage', 'cage');
+const env = { ...process.env, HOME, DUET_CODEX_BIN: FAKE_CODEX, DUET_AGY_BIN: FAKE_AGY, DUET_CLAUDE_BIN: NO_CLAUDE, DUET_CAGE_BIN: NO_CAGE };
 delete env.CODEX_HOME;
 delete env.DUET_DELEGATED;
 
@@ -84,6 +85,7 @@ before(async () => {
   process.env.DUET_CODEX_BIN = FAKE_CODEX;
   process.env.DUET_AGY_BIN = FAKE_AGY;
   process.env.DUET_CLAUDE_BIN = NO_CLAUDE;
+  process.env.DUET_CAGE_BIN = NO_CAGE;
   delete process.env.CODEX_HOME;
   delete process.env.DUET_DELEGATED;
   tasks = await import('../src/tasks.js');
@@ -100,6 +102,8 @@ test('status works before anything is installed', () => {
   assert.match(out, /CLI \(agy\): agy 0\.0\.0-fake/);
   const missing = execFileSync(process.execPath, [CLI, 'status'], { env: { ...env, DUET_AGY_BIN: path.join(HOME, 'nope', 'agy') }, encoding: 'utf8' });
   assert.match(missing, /not installed\. Install: curl -fsSL https:\/\/antigravity\.google\/cli\/install\.sh \| bash/);
+  const noProbe = cli('status', '--no-probe');
+  assert.match(noProbe, /not probed \(--no-probe/);
 });
 
 test('install adds the bridge to both sides and keeps the user config intact', () => {
