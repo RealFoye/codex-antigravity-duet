@@ -93,8 +93,11 @@ before(async () => {
 });
 
 after(() => {
+  hubMod?.closeHub();
   fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
+
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('status works before anything is installed', () => {
   const out = cli('status');
@@ -208,7 +211,7 @@ test('Codex tasks are read-only by default and run through codex app-server, in 
   assert.match(done.result, /model=cli-model/, 'config model "gpt-test" is not in the CLI catalog, so the first listed one is used');
   assert.equal(done.meta.model, 'cli-model');
   assert.match(done.result, /noLoop=true/, 'delegated Codex has duet switched off');
-  assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
+  assert.match(done.result, new RegExp(`cwd=${escRe(fs.realpathSync(WORK))}`));
   assert.match(done.result, /\[duet task t_[0-9a-f]+\] This task was handed to you by Antigravity/);
   const again = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Once more', cwd: path.join(WORK, 'sub') })).id, 20);
   assert.match(again.result, /project=proj-1/, 'a subfolder uses the existing project');
@@ -317,7 +320,7 @@ test('Antigravity tasks run agy headless in plan mode, in the given folder', asy
   assert.equal(done.status, 'done', done.error);
   assert.equal(done.external_id, 'agy-conv-1');
   assert.match(done.result, /^AGY RESULT conv=agy-conv-1 resumed=false mode=plan model=default effort=default delegated=1/);
-  assert.match(done.result, new RegExp(`cwd=${fs.realpathSync(WORK)}`));
+  assert.match(done.result, new RegExp(`cwd=${escRe(fs.realpathSync(WORK))}`));
   assert.match(done.result, /\[duet task t_[0-9a-f]+\] This task was handed to you by Codex/);
   assert.match(done.result, /This is a read-only task/);
   assert.doesNotMatch(done.result, /partial/, 'the final response wins over streamed text');

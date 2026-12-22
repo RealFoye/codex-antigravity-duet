@@ -162,3 +162,10 @@ export function hub() {
   if (!shared) shared = new Hub();
   return shared;
 }
+
+/** Close the shared Hub handle (used in tests before deleting a temp HOME on Windows). */
+export function closeHub() {
+  if (!shared) return;
+  try { shared.close(); } catch { /* already closed */ }
+  shared = null;
+}

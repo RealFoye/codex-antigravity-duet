@@ -4,6 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { realpathNative } from './paths.js';
 
 const MAX_BUF = 64 * 1024 * 1024;
 
@@ -18,7 +19,7 @@ function git(cwd, args, { allowExit1 = false } = {}) {
 }
 
 export function repoRoot(dir) {
-  try { return git(dir, ['rev-parse', '--show-toplevel']).trim(); } catch { return null; }
+  try { return realpathNative(git(dir, ['rev-parse', '--show-toplevel']).trim()); } catch { return null; }
 }
 
 function hasCommits(root) {
@@ -70,13 +71,14 @@ export function createWorktree(dir, dest) {
     + 'or hand the task over with allow_edits instead of isolate (edits go straight into the folder).';
   if (!root) throw new Error(`isolate needs a git repository, and ${dir} is not inside one. ${noCopies}`);
   if (!hasCommits(root)) throw new Error(`isolate needs at least one commit in ${root}. ${noCopies}`);
-  // git reports the real path; resolve symlinks (e.g. /var -> /private/var) before comparing.
-  const rel = path.relative(root, fs.realpathSync(path.resolve(dir)));
+  // git reports the real path (expanding Windows 8.3 short paths like RUNNER~1); resolve both natively before comparing.
+  const realRoot = realpathNative(root);
+  const rel = path.relative(realRoot, realpathNative(path.resolve(dir)));
   if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error(`Could not place ${dir} inside its repository ${root}.`);
-  git(root, ['worktree', 'add', '--detach', dest, 'HEAD']);
+  git(realRoot, ['worktree', 'add', '--detach', dest, 'HEAD']);
   const cwd = path.join(dest, rel);
   fs.mkdirSync(cwd, { recursive: true }); // the folder may hold only untracked files, so the checkout lacks it
-  return { root, path: dest, cwd, base: git(dest, ['rev-parse', 'HEAD']).trim() };
+  return { root: realRoot, path: dest, cwd, base: git(dest, ['rev-parse', 'HEAD']).trim() };
 }
 
 /** The full proposal since isolation, including commits and any later uncommitted edits. */

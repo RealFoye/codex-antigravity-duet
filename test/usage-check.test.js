@@ -34,7 +34,10 @@ before(async () => {
   git('commit', '-qm', 'init');
   tasks = await import('../src/tasks.js');
 });
-after(() => fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+after(async () => {
+  (await import('../src/hub.js')).closeHub();
+  fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 test('a Codex task reports the tokens it used and Codex\'s limits; a conversation adds up its rounds', async () => {
   const t = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'Look around' })).id, 20);

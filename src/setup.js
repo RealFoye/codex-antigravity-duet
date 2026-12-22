@@ -2,7 +2,7 @@
 // Everything here is regenerated from state.json, so re-running is always safe.
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir, nodeBin, CLI_PATH, codexBin, which } from './paths.js';
+import { paths, ensureDir, nodeBin, CLI_PATH, codexBin, which, spawnCmdSync, IS_WIN } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
 import { spawnSync } from 'node:child_process';
@@ -343,13 +343,13 @@ function renderClaude(state, log, { installPlugin = false } = {}) {
     if (!bin || !fs.existsSync(bin)) {
       throw new Error(`Claude Code (the claude command) was not found${process.env.DUET_CLAUDE_BIN ? ` at ${bin}` : ''}. Install it first, switch to Cage (\`--claude-runtime cage\`), or leave Claude out (\`--agents codex,antigravity\`).`);
     }
-    spawnSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 }); // replace an older entry
-    const r = spawnSync(bin, ['mcp', 'add-json', '-s', 'user', 'duet', JSON.stringify(bridgeClaudeDef())], { encoding: 'utf8', timeout: 60000 });
+    spawnCmdSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 }); // replace an older entry
+    const r = spawnCmdSync(bin, ['mcp', 'add-json', '-s', 'user', 'duet', JSON.stringify(bridgeClaudeDef())], { encoding: 'utf8', timeout: 60000 });
     if (r.status !== 0) throw new Error(`claude mcp add-json failed: ${(r.stderr || r.stdout || r.error?.message || '').trim().slice(0, 300)}`);
     state.claudeMcpAdded = true;
     log('Claude Code: duet MCP server added (user scope, in ~/.claude.json; your CLAUDE.md is not touched)');
   } else if (state.claudeMcpAdded) {
-    if (bin && fs.existsSync(bin)) spawnSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 });
+    if (bin && fs.existsSync(bin)) spawnCmdSync(bin, ['mcp', 'remove', '-s', 'user', 'duet'], { encoding: 'utf8', timeout: 60000 });
     state.claudeMcpAdded = false;
     log('Claude Code: duet MCP server removed');
   }
@@ -373,7 +373,7 @@ export function detectAgents(state = loadState()) {
   const found = [];
   const bin = codexBin();
   if (bin.includes(path.sep) ? fs.existsSync(bin) : which(bin)) found.push('codex');
-  if (agyInstalled() || fs.existsSync('/Applications/Antigravity.app') || fs.existsSync(paths.agDaemonDir)) found.push('antigravity');
+  if (agyInstalled() || (!IS_WIN && fs.existsSync('/Applications/Antigravity.app')) || fs.existsSync(paths.agDaemonDir) || (IS_WIN && fs.existsSync(paths.agConfigDir))) found.push('antigravity');
 
   const policy = resolveClaudePolicy(state);
   if (policy.corrupt || policy.ambiguous || policy.effectiveRuntime === 'off') return found;

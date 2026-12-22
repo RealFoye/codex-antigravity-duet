@@ -9,6 +9,7 @@
   - Cage → Host: adds `duet cage-plugin preview|install|remove` and restricted `duet cage-mcp --project-dir ${PROJECT_DIR}` enforcing project-scoped relative subdirectories, read-only defaults, shared project-level viewing (`task_list`, `project_status`, and `task_wait` with post-wait auth re-verification), separate originator `control_token` authorization for `task_followup`/`task_cancel`, and server-side anti-recursion.
 - **Non-probing status & live shim reload (shim 3).** `duet status --no-probe` inspects local state without launching external CLIs or app RPCs, and Cage status separates runtime selection, Cage reachability, host plugin registration, and live verification. The running MCP shim watches `state.json` changes and notifies apps to reload tools; restart older shims once when `duet verify` asks.
 - Read-only delegations and follow-ups now pass `SHIFTNOTE_READ_ONLY=1` to agent subprocesses and through per-session Claude Code settings in Cage.
+- **Cross-platform Windows compatibility & `windows-latest` CI.** Adds `PATHEXT` binary discovery (`.exe`/`.cmd`/`.bat`), safe npm `.cmd` shim unwrapping and `cmd.exe` escaping, Windows process-tree cancellation (`taskkill`), case-insensitive path boundary checks, PowerShell/CMD read-only command allowlisting, Windows self-discovery guidance in `docs/AGENT_START.md`, and `windows-latest` in GitHub Actions (Windows CI verified; real Windows desktop clients pending hands-on verification).
 
 中文：
 
@@ -19,6 +20,7 @@
   - Cage → 宿主机：新增 `duet cage-plugin preview|install|remove` 与受限 `duet cage-mcp --project-dir ${PROJECT_DIR}`，服务端强校验相对子目录、默认只读与防递归转派；同项目多会话共享只读查看（`task_list`、`project_status` 及长等待返回前复核授权的 `task_wait`），追问与取消另行校验发起者 `control_token`。
 - **无探测状态检查与常驻服务热刷新（shim 3）。** `duet status --no-probe` 可在不调用外部命令或应用接口的情况下检查状态，并分开报告“已选择 / Cage 可达 / 主机插件已注册 / 实机通信已验证”。常驻 MCP 服务监听 `state.json` 变更自动通知刷新工具列表；若 `duet verify` 提示旧版 shim，重启一次即可。
 - 只读派单与追问会把 `SHIFTNOTE_READ_ONLY=1` 传给助手子进程。Cage 中的 Claude Code 通过本次会话设置接收标记。
+- **跨平台 Windows 兼容与 `windows-latest` CI。** 支持按 `PATHEXT` 查找可执行文件（`.exe`/`.cmd`/`.bat`）、安全解包 npm `.cmd` 与 `cmd.exe` 防注入转义、Windows 进程树终止（`taskkill`）、路径大小写规范化、PowerShell/CMD 只读命令白名单，以及 `docs/AGENT_START.md` Windows 自主排查引导并接入 `windows-latest` CI（Windows CI 已通过，真实 Windows 客户端待验收）。
 
 ## 0.8.1 — 2026-12-15
 

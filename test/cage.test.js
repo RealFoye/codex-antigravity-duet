@@ -328,20 +328,26 @@ test('Gate 1 (zero misinvocation): Cage mode executes native Claude 0 times acro
   const sb = makeSandbox('gate1-zero');
   const trapLog = path.join(sb.home, 'native-claude-trap.log');
 
-  // Put trap `claude` on BOTH PATH and ~/.local/bin/claude, and do NOT set DUET_CLAUDE_BIN.
+  // Put trap `claude` on BOTH PATH and ~/.local/bin, and do NOT set DUET_CLAUDE_BIN.
   const fakePathDir = path.join(sb.home, 'fake-path');
   const localBinDir = path.join(sb.home, '.local', 'bin');
   fs.mkdirSync(fakePathDir, { recursive: true });
   fs.mkdirSync(localBinDir, { recursive: true });
-  fs.copyFileSync(TRAP_BIN, path.join(fakePathDir, 'claude'));
-  fs.copyFileSync(TRAP_BIN, path.join(localBinDir, 'claude'));
-  fs.chmodSync(path.join(fakePathDir, 'claude'), 0o755);
-  fs.chmodSync(path.join(localBinDir, 'claude'), 0o755);
+  if (process.platform === 'win32') {
+    const bat = `@echo off\r\n"${process.execPath}" "${TRAP_BIN}" %*\r\n`;
+    fs.writeFileSync(path.join(fakePathDir, 'claude.cmd'), bat);
+    fs.writeFileSync(path.join(localBinDir, 'claude.cmd'), bat);
+  } else {
+    fs.copyFileSync(TRAP_BIN, path.join(fakePathDir, 'claude'));
+    fs.copyFileSync(TRAP_BIN, path.join(localBinDir, 'claude'));
+    fs.chmodSync(path.join(fakePathDir, 'claude'), 0o755);
+    fs.chmodSync(path.join(localBinDir, 'claude'), 0o755);
+  }
 
   // Seed legacy ~/.claude.json and legacy Antigravity Claude preferences.
   fs.writeFileSync(path.join(sb.home, '.claude.json'), JSON.stringify({ mcpServers: { duet: { command: 'old' } } }));
   const env = makeEnv(sb.home, {
-    PATH: `${fakePathDir}:${process.env.PATH || ''}`,
+    PATH: `${fakePathDir}${path.delimiter}${process.env.PATH || process.env.Path || ''}`,
     DUET_CAGE_BIN: FAKE_CAGE,
     FAKE_CAGE_STATE: sb.cageStateFile,
     DUET_TRAP_LOG: trapLog,
@@ -478,7 +484,16 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     assert.ok(await waitUntil(() => fs.existsSync(slowEvents) && fs.readFileSync(slowEvents, 'utf8').includes('cage-slow-sess')), 'CAGE_SLOW child did not start in time');
     const cancelled = textOf(await ag.callTool({ name: 'task_cancel', arguments: { task_id: slowId } }));
     assert.match(cancelled, /CANCELLED/);
-    assert.ok(await waitUntil(() => fs.existsSync(exitLog) && /stopped:SIGTERM/.test(fs.readFileSync(exitLog, 'utf8'))), 'cancelling a Cage task must terminate the underlying child process');
+    if (process.platform === 'win32') {
+      const db = new Hub(path.join(sb.home, '.duet', 'hub.db'));
+      const childPid = db.getTask(slowId)?.meta?.child_pid;
+      db.close();
+      const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+      if (childPid) assert.ok(await waitUntil(() => !alive(childPid)), 'cancelling a Cage task on Windows must terminate the child process');
+      assert.ok(!fs.existsSync(exitLog) || !/completed-without-cancel/.test(fs.readFileSync(exitLog, 'utf8')));
+    } else {
+      assert.ok(await waitUntil(() => fs.existsSync(exitLog) && /stopped:SIGTERM/.test(fs.readFileSync(exitLog, 'utf8'))), 'cancelling a Cage task must terminate the underlying child process');
+    }
 
     // 5. Cage Claude -> Mac Codex (first + task_wait + follow-up + cancel with originator control_token)
     const d5Start = await cageCl.callTool({ name: 'ask_codex', arguments: { prompt: 'MARK_5_CAGE_TO_CX', cwd: 'src', wait_seconds: 0 } });
@@ -626,7 +641,7 @@ test('Gate 3b: Cage pre-flight refuses closed/locked/offline, unshared/symlink e
 
   // 3. Symlink inside authorized project pointing outside refused.
   const sym = path.join(sb.proj, 'escape-link');
-  fs.symlinkSync(sb.unshared, sym);
+  fs.symlinkSync(sb.unshared, sym, process.platform === 'win32' ? 'junction' : 'dir');
   const esc = cli(env, 'delegate', '--to', 'claude', '--cwd', sym, 'Symlink escape');
   assert.equal(esc.code, 1);
   assert.match(esc.out, /not inside any authorized shared project/);
@@ -709,7 +724,7 @@ test('Gate 3c: cage-mcp enforces allowlist, path boundaries, task ownership, rea
 
     // Path escapes rejected: absolute path, `..`, symlink outside project.
     const symOut = path.join(sb.proj, 'bad-sym');
-    fs.symlinkSync(sb.unshared, symOut);
+    fs.symlinkSync(sb.unshared, symOut, process.platform === 'win32' ? 'junction' : 'dir');
     for (const badCwd of [sb.unshared, '/etc', '../private', 'bad-sym']) {
       const r = await client.callTool({ name: 'ask_codex', arguments: { prompt: 'x', cwd: badCwd } });
       assert.ok(r.isError, `cwd=${badCwd} must be rejected`);

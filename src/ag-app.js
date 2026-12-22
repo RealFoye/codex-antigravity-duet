@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { paths, ensureDir } from './paths.js';
+import { paths, ensureDir, pathInside } from './paths.js';
 import { fromAntigravity, addUsage } from './usage.js';
 
 const SERVICE = 'exa.language_server_pb.LanguageServerService';
@@ -23,7 +23,7 @@ export const PRESET = { edit: 'AGENT_PERMISSION_PRESET_AUTO', readOnly: 'AGENT_P
 
 const daemonDir = () => process.env.DUET_AG_DAEMON_DIR || paths.agDaemonDir;
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const inside = pathInside;
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 /** The running Antigravity app's local server ({url, csrf, pid, version}), or null. Sync and cheap. */

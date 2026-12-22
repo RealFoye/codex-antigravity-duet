@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { PROJECT_ROOT, CLI_PATH } from './paths.js';
+import { PROJECT_ROOT, CLI_PATH, spawnCmdSync } from './paths.js';
 
 const git = (...args) => spawnSync('git', ['-C', PROJECT_ROOT, ...args], { encoding: 'utf8' });
 const versionAt = (ref) => { try { return JSON.parse(git('show', `${ref}:package.json`).stdout).version; } catch { return null; } };
@@ -13,7 +13,7 @@ const newer = (a, b) => { const x = String(a).split('.').map(Number); const y = 
 /** What changed between two versions, from CHANGELOG.md: each version's heading and the titles of its points. */
 export function changesBetween(changelog, from, to) {
   const out = [];
-  for (const block of String(changelog).split(/^## /m).slice(1)) {
+  for (const block of String(changelog).replace(/\r\n/g, '\n').split(/^## /m).slice(1)) {
     const version = block.match(/^([\d.]+)/)?.[1];
     if (!version || !newer(version, from) || newer(version, to)) continue;
     const titles = [...block.split(/^中文/m)[0].matchAll(/^- \*\*([^*]+)\*\*/gm)].map((m) => `  - ${m[1].replace(/[.:]$/, '')}`);
@@ -53,7 +53,7 @@ export function update({ check = false } = {}, log = console.log) {
   log(`Updated duet ${now} → ${next}.`);
   if (git('diff', '--quiet', before, 'HEAD', '--', 'package-lock.json').status !== 0) {
     log('Dependencies changed: npm ci');
-    const r = spawnSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: PROJECT_ROOT, stdio: 'inherit' });
+    const r = spawnCmdSync('npm', ['ci', '--no-audit', '--no-fund'], { cwd: PROJECT_ROOT, stdio: 'inherit' });
     if (r.status !== 0) throw new Error('npm ci failed; run it by hand in the duet folder, then node bin/duet.js install.');
   }
   // Refresh what install wrote, and check, with the new code (this process still has the old one).

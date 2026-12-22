@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
 import { paths, nodeBin, CLI_PATH } from './paths.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
-import { findApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, modelsWithQuota, slugOfLabel } from './ag-app.js';
+import { findApp, cancelInApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, modelsWithQuota, slugOfLabel } from './ag-app.js';
 import { getChoice, validate, resolveModel, agyModels } from './models.js';
 import { createWorktree, applyWorktree, removeWorktree } from './git.js';
 import { parseCheck } from './check.js';
@@ -437,6 +437,12 @@ export function cancel(taskId) {
   if (!task) throw new Error(`No task ${taskId}`);
   if (TERMINAL.has(task.status)) return task;
   const cancelled = cancelRunnerTask(task);
+  // Stop live Antigravity app conversations directly too: on Windows, terminating the runner
+  // does not fire a POSIX SIGTERM handler inside `_run-agy`.
+  if (task.to_agent === 'antigravity' && task.meta?.backend === 'app' && task.external_id) {
+    const app = findApp();
+    if (app) cancelInApp(app, task.external_id).catch(() => {});
+  }
   // Clean up any Cage active-run marker immediately on cancel.
   try { fs.rmSync(path.join(paths.cageActiveDir, `${taskId}.json`), { force: true }); } catch { /* ignore */ }
   writeFinal(cancelled);

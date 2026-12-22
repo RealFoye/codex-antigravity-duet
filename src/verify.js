@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { paths, duetServerProcesses } from './paths.js';
+import { paths, duetServerProcesses, home } from './paths.js';
 import { runningShims, SHIM_VERSION } from './mcp-shim.js';
 import { describeTools, VERSION } from './mcp.js';
 import { AGENTS, installedAgents, peersOf, claudeBin, claudeInstalled } from './agents.js';
@@ -44,7 +44,10 @@ async function toolsOf({ command, args = [], env = {} }) {
 }
 
 const scriptOf = (args = []) => args.find((a) => /duet\.js$/.test(a));
-const short = (p) => p.replace(os.homedir(), '~');
+const short = (p) => {
+  const h = home();
+  return p.startsWith(h) ? `~${p.slice(h.length)}` : p;
+};
 
 /** Check one side's MCP server definition: the script exists, it starts, it offers every configured ask_<peer>. */
 async function checkServer(label, def, wanted, forbidden = []) {
@@ -226,7 +229,7 @@ export async function runChecks() {
   for (const o of await serversNeedingRestart()) add(o);
 
   // Leftovers of cxag, duet's old name
-  const oldHome = path.join(process.env.HOME || os.homedir(), '.cxag');
+  const oldHome = path.join(home(), '.cxag');
   const cfgText = state.bridge.codex ? readCodexConfig().text || '' : '';
   if (fs.existsSync(path.join(oldHome, 'state.json')) || /# >>> cxag managed block/.test(cfgText) || fs.existsSync(path.join(paths.agPluginsDir, 'cxag'))) {
     add({ status: 'warn', name: 'Old cxag setup', detail: 'cxag (duet\'s old name) is still set up next to duet', fix: `${REINSTALL} (it moves cxag over)` });

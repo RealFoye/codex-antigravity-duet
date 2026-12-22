@@ -5,11 +5,8 @@
 // (`agy -p ... --output-format stream-json`); those conversations are not shown in the app.
 // Neither way stops to ask for approval.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { which, paths } from './paths.js';
+import { which, home, paths, IS_WIN, execCmd } from './paths.js';
 import { hub } from './hub.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
 import { fromAntigravity, when } from './usage.js';
@@ -17,21 +14,19 @@ import { checkTask } from './check.js';
 import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaOf } from './ag-app.js';
 import { isReadOnlyCommand } from './readonly-cmd.js';
 import { antigravityClaudeAllowed, isClaudeModelName, assertAntigravityModelAllowed } from './claude-policy.js';
-
-const execFileP = promisify(execFile);
 import { PRETTY as NAMES } from './agents.js';
 
 export const AGY_INSTALL = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
 
 export function agyBin() {
-  return process.env.DUET_AGY_BIN || which('agy') || path.join(process.env.HOME || os.homedir(), '.local', 'bin', 'agy');
+  return process.env.DUET_AGY_BIN || which('agy') || path.join(home(), '.local', 'bin', IS_WIN ? 'agy.exe' : 'agy');
 }
 
 export const agyInstalled = () => fs.existsSync(agyBin());
 
 export async function agyVersion() {
   try {
-    const { stdout } = await execFileP(agyBin(), ['--version'], { timeout: 8000 });
+    const { stdout } = await execCmd(agyBin(), ['--version'], { timeout: 8000 });
     return stdout.trim().split('\n')[0];
   } catch { return null; }
 }

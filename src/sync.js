@@ -6,8 +6,7 @@
 //                        → duet's block in config.toml, ~/.codex/skills, duet's block in ~/.codex/AGENTS.md
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
-import { paths } from './paths.js';
+import { paths, home } from './paths.js';
 import { readCodexConfig } from './codex-config.js';
 import { loadState } from './state.js';
 import { render, stripMdBlock, _markers } from './setup.js';
@@ -34,14 +33,14 @@ function listSkillDirs(root) {
     .filter((d) => fs.existsSync(path.join(d.src, 'SKILL.md')));
 }
 
-const expandHome = (p) => (p && p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
+const expandHome = (p) => (p && p.startsWith('~') ? path.join(home(), p.slice(1)) : p);
 
 // ---- MCP server conversion ---------------------------------------------------
 
 /** Codex [mcp_servers.<name>] → Antigravity mcp_config entry. Returns {def} or {skip}. */
 export function codexToAntigravity(name, c) {
   if (CODEX_INTERNAL.has(name)) return { skip: 'used internally by the Codex app' };
-  const where = [c.command, c.cwd, ...(c.args || [])].filter(Boolean).join(' ');
+  const where = [c.command, c.cwd, ...(c.args || [])].filter(Boolean).join(' ').replace(/\\/g, '/');
   if (APP_PATHS.some((p) => where.includes(p)) || /^\.\.?\//.test(c.command || '')) return { skip: 'points inside the Codex app' };
   const def = {};
   const variables = [];

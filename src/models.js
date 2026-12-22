@@ -2,8 +2,7 @@
 // The choice is stored in the hub, so both MCP servers and the CLI see the same one.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { paths, ensureDir, codexBin } from './paths.js';
+import { paths, ensureDir, codexBin, execCmdSync } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin } from './agy.js';
@@ -59,7 +58,7 @@ export function resolveModel(agent, name) {
 export function codexModels(bin = codexBin()) {
   return cached('codex-models.json', bin, () => {
     try {
-      const out = execFileSync(bin, ['debug', 'models'], { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
+      const out = execCmdSync(bin, ['debug', 'models'], { encoding: 'utf8', timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
       const d = JSON.parse(out);
       return (Array.isArray(d) ? d : d.models || [])
         .filter((m) => m.visibility === 'list' && m.slug)
@@ -86,7 +85,7 @@ function rawAgyModels() {
   if (fs.existsSync(bin)) {
     const models = cached('agy-models.json', bin, () => {
       try {
-        const out = execFileSync(bin, ['models'], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
+        const out = execCmdSync(bin, ['models'], { encoding: 'utf8', timeout: 60000, stdio: ['ignore', 'pipe', 'ignore'] });
         return out.split('\n').map((l) => l.split('\t')).filter((p) => p.length >= 2 && p[0].trim())
           .map(([slug, name]) => ({ slug: slug.trim(), name: name.trim(), description: '', efforts: [], defaultEffort: null }));
       } catch { return null; }

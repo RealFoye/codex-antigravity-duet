@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { resolveExec, samePath } from '../src/paths.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,7 +19,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
  * sections, then appends the trailing summary lines.
  */
 export function formatFailureOutput(raw) {
-  const lines = String(raw || '').trim().split('\n');
+  const lines = String(raw || '').trim().split(/\r?\n/);
   if (lines.length <= 60) return lines.join('\n');
 
   const blocks = [];
@@ -68,7 +69,8 @@ function main() {
 
   function run(label, cmd, cmdArgs, { cwd = COPY, env = process.env, input } = {}) {
     const start = Date.now();
-    const r = spawnSync(cmd, cmdArgs, { cwd, env, input, encoding: input ? undefined : 'utf8', maxBuffer: 64 * 1024 * 1024 });
+    const resolved = resolveExec(cmd, cmdArgs);
+    const r = spawnSync(resolved.cmd, resolved.args, { ...resolved.opts, cwd, env, input, encoding: input ? undefined : 'utf8', maxBuffer: 64 * 1024 * 1024 });
     const secs = ((Date.now() - start) / 1000).toFixed(1);
     if (r.status !== 0) {
       const out = formatFailureOutput(`${r.stdout || ''}${r.stderr || ''}`);
@@ -94,7 +96,7 @@ function main() {
   const archive = spawnSync('git', ['archive', '--format=tar', tree], { cwd: ROOT, maxBuffer: 256 * 1024 * 1024 });
   if (archive.status !== 0) { console.log(`  FAIL  git archive: ${archive.stderr}`); finish(false); }
   fs.mkdirSync(COPY, { recursive: true });
-  run('unpack into a temporary folder', 'tar', ['-x', '-C', COPY], { input: archive.stdout });
+  run('unpack into a temporary folder', 'tar', ['-xf', '-'], { input: archive.stdout });
 
   // 2. Install from scratch, and the project's own checks.
   run('npm ci', 'npm', ['ci', '--no-audit', '--no-fund']);
@@ -106,6 +108,7 @@ function main() {
   const env = {
     ...process.env,
     HOME,
+    USERPROFILE: HOME,
     DUET_CODEX_BIN: path.join(COPY, 'test', 'fixtures', 'fake-codex.mjs'),
     DUET_AGY_BIN: path.join(COPY, 'test', 'fixtures', 'fake-agy.mjs'),
     DUET_AG_DAEMON_DIR: path.join(TMP, 'no-app'),
@@ -119,6 +122,6 @@ function main() {
   finish(true);
 }
 
-if (path.resolve(process.argv[1] || '') === fileURLToPath(import.meta.url)) {
+if (samePath(path.resolve(process.argv[1] || ''), fileURLToPath(import.meta.url))) {
   main();
 }

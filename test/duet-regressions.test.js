@@ -19,7 +19,7 @@ process.env.HOME = home;
 process.env.DUET_HOME = path.join(home, '.duet');
 delete process.env.CODEX_HOME;
 const db = new Hub(path.join(process.env.DUET_HOME, 'hub.db'));
-after(() => { db.close(); fs.rmSync(home, { recursive: true, force: true }); });
+after(() => { db.close(); fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', timeout: 4000 });
 const task = (cwd) => db.createTask({ cwd, from: 'user', to: 'antigravity', title: 'test', prompt: 'test' });
@@ -52,9 +52,10 @@ for (const mixed of [false, true]) {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Applied the changes/);
     assert.ok(review.names.includes('proposal.txt'), 'review must show the same proposal that apply brings in');
-    assert.equal(fs.readFileSync(path.join(root, 'proposal.txt'), 'utf8'), 'committed\n');
-    if (mixed) assert.equal(fs.readFileSync(path.join(root, 'extra.txt'), 'utf8'), 'follow-up\n');
-    assert.equal(fs.readFileSync(path.join(root, 'original.txt'), 'utf8'), 'local edit\n');
+    const readText = (f) => fs.readFileSync(path.join(root, f), 'utf8').replace(/\r\n/g, '\n');
+    assert.equal(readText('proposal.txt'), 'committed\n');
+    if (mixed) assert.equal(readText('extra.txt'), 'follow-up\n');
+    assert.equal(readText('original.txt'), 'local edit\n');
     assert.equal(git(root, 'diff', '--cached', '--name-only'), '');
     assert.equal(fs.existsSync(wt.path), false);
   });

@@ -3,9 +3,7 @@
 // external CLIs or local app RPCs either.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { paths, codexBin } from './paths.js';
+import { paths, codexBin, execCmd } from './paths.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { agyBin, agyInstalled, agyVersion, AGY_INSTALL } from './agy.js';
@@ -16,8 +14,6 @@ import { claudeBin, claudeInstalled } from './agents.js';
 import { loadState } from './state.js';
 import { resolveClaudePolicy, antigravityClaudeAllowed } from './claude-policy.js';
 import { describeCodexQuota, quotaStopPct, describeClaudeQuota } from './usage.js';
-
-const execFileP = promisify(execFile);
 
 async function claudeLines(state, { probe = true } = {}) {
   const policy = resolveClaudePolicy(state);
@@ -114,7 +110,7 @@ export async function codexInfo({ probe = true } = {}) {
   let error = null;
   if (probe) {
     try {
-      const { stdout } = await execFileP(bin, ['--version'], { timeout: 8000 });
+      const { stdout } = await execCmd(bin, ['--version'], { timeout: 8000 });
       version = stdout.trim();
     } catch (e) { error = e.code === 'ENOENT' ? `codex not found (${bin})` : e.message.split('\n')[0]; }
   } else {
@@ -148,7 +144,7 @@ export async function claudeInfo(state = loadState()) {
   let version = null;
   const bin = claudeBin(state);
   if (bin) {
-    try { version = (await execFileP(bin, ['--version'], { timeout: 8000 })).stdout.trim(); } catch { /* did not run */ }
+    try { version = (await execCmd(bin, ['--version'], { timeout: 8000 })).stdout.trim(); } catch { /* did not run */ }
   }
   return { version, mcp: readNativeClaudeMcp() };
 }

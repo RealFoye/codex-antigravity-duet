@@ -32,11 +32,12 @@ import { PRETTY as pretty } from './agents.js';
 import { loadState } from './state.js';
 import { resolveClaudePolicy } from './claude-policy.js';
 import { inspectCage, matchAuthorizedProject, activeCageRuns } from './cage.js';
+import { pathInside, samePath } from './paths.js';
 import { getChoice } from './models.js';
 import { codexInfo, antigravityInfo } from './status.js';
 
 export const CAGE_MCP_VERSION = '0.9.0';
-const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const inside = pathInside;
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 const text = (s) => ({ content: [{ type: 'text', text: s }] });
 const fail = (s) => ({ content: [{ type: 'text', text: s }], isError: true });
@@ -173,7 +174,7 @@ function assertCageCallAuthorized(ctx, { checkRecursion = false } = {}) {
     const matchingProjects = info.projects.filter((p) => (p.roots || [p.root]).some((r) => inside(ctx.boundRoot, realpath(r))));
     if (matchingProjects.length > 1) {
       const distinctTops = new Set(matchingProjects.map((p) => realpath(p.root)));
-      if (distinctTops.size > 1 && !matchingProjects.some((p) => realpath(p.root) === ctx.boundRoot)) {
+      if (distinctTops.size > 1 && !matchingProjects.some((p) => samePath(p.root, ctx.boundRoot))) {
         throw new Error('Ambiguous project binding across multiple open Cage projects; refusing to dispatch to avoid cross-project confusion.');
       }
     }
@@ -209,7 +210,7 @@ function matchesProjectScope(task, ctx) {
   if (!task || task.from_agent !== 'claude') return false;
   const origin = task.meta?.cage_origin;
   if (origin?.source !== 'cage-mcp') return false;
-  if (!origin.projectRoot || realpath(origin.projectRoot) !== ctx.boundRoot) return false;
+  if (!origin.projectRoot || !samePath(origin.projectRoot, ctx.boundRoot)) return false;
   if (!task.cwd || !inside(realpath(task.cwd), ctx.boundRoot)) return false;
   if (ctx.projectId || origin.projectId) {
     if (!ctx.projectId || !origin.projectId || origin.projectId !== ctx.projectId) return false;

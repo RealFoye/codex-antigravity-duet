@@ -12,7 +12,7 @@
 
 ## Try it in three steps
 
-Use Node.js 22.13+, npm and Git in a POSIX shell. The first two commands download the project and its dependencies. The demo itself runs offline in a temporary repo, without an agent account or changes to your agent settings.
+Use Node.js 22.13+, npm and Git (macOS, Linux, or Windows). The first two commands download the project and its dependencies. The demo itself runs offline in a temporary repo, without an agent account or changes to your agent settings.
 
 ```sh
 git clone https://github.com/RealFoye/codex-antigravity-duet.git
@@ -66,7 +66,7 @@ Highlights:
 
 Copy this to Codex, Antigravity, Claude Code, or any agent that can use a terminal:
 
-> Install https://github.com/RealFoye/codex-antigravity-duet on this computer. Read its README.md and docs/AGENT_START.md first and follow them. Before changing any of my config, ask me the questions in AGENT_START.md and tell me exactly what will change; wait for my OK. When you are done, run `node bin/duet.js verify` and tell me the result.
+> Install https://github.com/RealFoye/codex-antigravity-duet on this computer. Read its README.md and docs/AGENT_START.md first and follow them. Before changing any of my config, ask me the questions in AGENT_START.md and tell me exactly what will change; wait for my OK. If this is Windows and any CLI, app, or config path is in a non-default location on my computer, inspect my machine to locate and adapt it before verifying. When you are done, run `node bin/duet.js verify` and tell me the result.
 
 The agent looks at your setup, asks you a few questions (which apps you use, whether it may change their config, where to keep duet), installs it, and runs `verify`, a self-check that starts duet the way each app will, without using any tokens. The steps it follows are in [docs/AGENT_START.md](docs/AGENT_START.md).
 
@@ -86,7 +86,7 @@ Every AI plan is different: some have plenty of quota, others run out fast. duet
 
 ## Install by hand
 
-Requires Node 22.13+ and at least two of: Codex (the CLI or Codex in ChatGPT.app), the Antigravity app, Claude Code (native `claude` CLI or Claude Cage 0.2.8+). Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
+Requires Node 22.13+ and at least two of: Codex (the CLI or Codex in ChatGPT.app), the Antigravity app, Claude Code (native `claude` CLI or Claude Cage 0.2.8+). Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Supports macOS, Linux, and Windows (**Windows CI passes on `windows-latest`; real Windows desktop clients are pending hands-on verification** — if a CLI or app path differs on Windows, your installing agent can locate it on your machine following [docs/AGENT_START.md](docs/AGENT_START.md)).
 
 1. Get duet and its dependencies. Keep the folder where it is: both apps run duet from it.
 
@@ -377,4 +377,4 @@ Before a release:
 npm run clean-install
 ```
 
-It copies what would be committed into a temporary folder, installs it from scratch, and runs the tests, `install` and `verify` there, so it shows what someone who just downloaded duet would get. GitHub Actions runs the tests and this check on macOS and Linux for every push. Changes per version: [CHANGELOG.md](CHANGELOG.md).
+It copies what would be committed into a temporary folder, installs it from scratch, and runs the tests, `install` and `verify` there, so it shows what someone who just downloaded duet would get. GitHub Actions runs the tests and this check on macOS, Linux, and Windows for every push. Changes per version: [CHANGELOG.md](CHANGELOG.md).

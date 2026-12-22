@@ -15,6 +15,8 @@ Node.js MCP server that `install` adds to each agent's config.
 
 Look at the machine; these commands change nothing:
 
+**macOS / Linux:**
+
 ```bash
 node --version                        # needs 22.13 or newer
 command -v codex; ls /Applications | grep -i -E "codex|chatgpt|antigravity"
@@ -23,6 +25,16 @@ command -v claude                     # native Claude Code (do not invoke if the
 command -v cage                       # Claude Cage (optional isolated Linux environment)
 ls ~/.cxag 2>/dev/null                # an old install under duet's old name, cxag
 ```
+
+**Windows (PowerShell):**
+
+```powershell
+node --version                        # needs 22.13 or newer
+where.exe codex claude agy cage 2>$null
+Get-ChildItem "$env:USERPROFILE\.codex", "$env:USERPROFILE\.gemini", "$env:USERPROFILE\.claude-cage", "$env:USERPROFILE\.cxag" -ErrorAction SilentlyContinue
+```
+
+> **Windows note (self-discovery on the user's machine):** Duet's Windows compatibility is verified in `windows-latest` CI, while real Windows desktop client install paths vary across setups (`%USERPROFILE%\.local\bin`, `%APPDATA%\npm`, `%LOCALAPPDATA%\Programs`, `%ProgramFiles%`, or custom folders). If a CLI, desktop app, Antigravity daemon directory, or Cage config is not found at the default path on this Windows PC, **inspect the user's own computer** to locate the real executable/folder and handle it on the spot (using `DUET_CODEX_BIN`, `DUET_AGY_BIN`, `DUET_CLAUDE_BIN`, `DUET_CAGE_BIN`, `DUET_AG_DAEMON_DIR`, or `CLAUDE_CAGE_CONFIG` as needed, after confirming with the user). Never invoke native `claude` if the user chose `cage` or `off`, or before they have chosen a Claude runtime.
 
 Then ask the user, in one message, in their language:
 
@@ -107,11 +119,11 @@ Common results:
 | Line | What to do |
 | --- | --- |
 | `FAIL Node.js … too old` | Install Node.js 22.13 or newer, then run `install` again so the apps use it |
-| `FAIL Codex …` | Codex is not found. Install it, or set `DUET_CODEX_BIN` to its `codex` binary and run `install` again |
+| `FAIL Codex …` | Codex is not found. Install it, or locate it on the user's computer (on Windows check `%APPDATA%\npm\codex.cmd`, `%LOCALAPPDATA%\Programs`, or `where.exe codex`), set `DUET_CODEX_BIN`, and run `install` again |
 | `FAIL … points to … which does not exist` | The duet folder moved. Run `node bin/duet.js install` from where it is now |
 | `FAIL Claude Code: runtime` | No explicit Claude runtime is saved yet (or a legacy trace needs confirmation). Ask the user and run `node bin/duet.js claude-runtime native\|cage\|off --yes` |
-| `FAIL Claude Code …` | In `native` mode, the `claude` command was not found: install Claude Code, switch to Cage (`claude-runtime cage --yes`), or leave Claude out with `--agents` |
-| `FAIL/WARN Claude Code: Cage` | Cage is not installed, locked (`account_locked`), or stopped: unlock or run `cage start` (never fall back to native `claude`) |
+| `FAIL Claude Code …` | In `native` mode, the `claude` command was not found: install Claude Code, locate it on the user's machine (`DUET_CLAUDE_BIN`), switch to Cage (`claude-runtime cage --yes`), or leave Claude out with `--agents` |
+| `FAIL/WARN Claude Code: Cage` | Cage is not installed, locked (`account_locked`), or stopped: unlock or run `cage start` (on Windows check `where.exe cage` / `%LOCALAPPDATA%\Programs\Cage` / `%ProgramFiles%\Cage` and set `DUET_CAGE_BIN` if needed; never fall back to native `claude`) |
 | `WARN Claude Code: Cage host plugin: not installed` | Cage → host delegation is inactive until installed: show `node bin/duet.js cage-plugin preview` and run `install --yes` only after user OK |
 | `WARN … restart duet` | An app is running an older duet shim: open a new Codex/Claude session or restart duet in Antigravity's MCP servers |
 | `WARN Antigravity app: not running` | Fine for now; tasks for Antigravity show up in the app only while it is open |
@@ -145,6 +157,7 @@ Tell them, briefly:
   and `uninstall` keep them consistent and backed up.
 - When the user chose `cage` or `off` (or before they have explicitly chosen a Claude runtime), never invoke native host `claude` or touch `~/.claude.json`.
 - Never install `~/.claude-cage/plugins/duet-host-bridge/` without first showing `node bin/duet.js cage-plugin preview` and getting user OK; never auto-share host directories into Cage on the user's behalf.
+- On Windows, if any CLI, desktop app, or config folder lives in a non-default location on the user's PC, locate it on their machine and configure the corresponding `DUET_*` / `CLAUDE_CAGE_CONFIG` setting (with the user's OK) instead of assuming macOS paths.
 - Do not run `sync --apply` without showing the preview and getting the user's OK.
 - Do not delete `~/.cxag`: isolated tasks may still have unapplied changes there. The user decides.
 - Do not start a real handoff to test the install: it uses the user's model quota. `verify` is enough.

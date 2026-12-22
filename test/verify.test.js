@@ -76,10 +76,14 @@ test('with the app running, verify checks that its local interface still answers
 
 test('a moved duet folder is caught, with the fix', () => {
   const cfg = path.join(HOME, '.codex', 'config.toml');
-  fs.writeFileSync(cfg, fs.readFileSync(cfg, 'utf8').replace(CLI, '/nowhere/codex-antigravity-duet/bin/duet.js'));
+  const moved = path.resolve('/nowhere/codex-antigravity-duet/bin/duet.js');
+  const escapedCli = CLI.replace(/\\/g, '\\\\');
+  const escapedMoved = moved.replace(/\\/g, '\\\\');
+  const raw = fs.readFileSync(cfg, 'utf8');
+  fs.writeFileSync(cfg, raw.includes(escapedCli) ? raw.replace(escapedCli, escapedMoved) : raw.replace(CLI, moved));
   const { out, code } = run('verify');
   assert.equal(code, 1);
-  assert.match(out, /FAIL  Codex: duet MCP server: it points to \/nowhere\/codex-antigravity-duet\/bin\/duet\.js, which does not exist \(was the duet folder moved\?\)/);
+  assert.match(out, /FAIL  Codex: duet MCP server: it points to .*nowhere[\\/]codex-antigravity-duet[\\/]bin[\\/]duet\.js, which does not exist \(was the duet folder moved\?\)/);
   assert.match(out, /Fix: run "node bin\/duet\.js install" from the duet folder where it is now/);
   run('install');
   assert.equal(run('verify').code, 0, 'install from the right folder fixes it');

@@ -10,21 +10,23 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const cli = fileURLToPath(new URL('../bin/duet.js', import.meta.url));
 const fixture = fileURLToPath(new URL('../test/fixtures/fake-agy.mjs', import.meta.url));
-fs.accessSync(fixture, fs.constants.X_OK);
+if (process.platform !== 'win32') fs.accessSync(fixture, fs.constants.X_OK);
 
-const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-demo-')));
+const realpath = fs.realpathSync.native || fs.realpathSync;
+const home = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'duet-demo-')));
 const repo = path.join(home, 'checkout');
 const file = 'checkout.html';
 const env = {
+  ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, PATHEXT: process.env.PATHEXT } : {}),
   HOME: home, DUET_HOME: path.join(home, '.duet'), DUET_SKIP_SERVER_CHECK: '1',
   DUET_AG_BACKEND: 'cli', DUET_AGY_BIN: fixture, DUET_AG_DAEMON_DIR: path.join(home, 'no-app'),
-  DUET_CODEX_BIN: path.join(home, 'no-codex'), DUET_CLAUDE_BIN: path.join(home, 'no-claude'),
-  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-  PATH: path.dirname(process.execPath) + path.delimiter + process.env.PATH, LANG: 'C',
+  DUET_CODEX_BIN: path.join(home, 'no-codex'), DUET_CLAUDE_BIN: path.join(home, 'no-claude'), DUET_CAGE_BIN: path.join(home, 'no-cage'),
+  GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1',
+  PATH: path.dirname(process.execPath) + path.delimiter + (process.env.PATH || process.env.Path || ''), LANG: 'C',
 };
 const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: repo, env, encoding: 'utf8' });
 const git = (...args) => run('git', ...args);
-const read = (dir) => fs.readFileSync(path.join(dir, file), 'utf8');
+const read = (dir) => fs.readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n');
 const button = (label) => '<button>' + label + '</button>';
 const original = button('Continue');
 const client = new Client({ name: 'duet-offline-demo', version: '1.0' });
@@ -41,7 +43,7 @@ function proposal(result, expected) {
   const id = result.match(/^Task (t_[0-9a-f]+)/m)[1];
   const dir = result.match(/^Worktree: (.+) \(changes not applied yet:/m)[1];
   const session = result.match(/^Antigravity conversation: (.+)$/m)[1];
-  assert.notEqual(fs.realpathSync(dir), repo);
+  assert.notEqual(realpath(dir), repo);
   assert.equal(read(dir), expected + '\n');
   // Validate the diff reported through MCP, not just the files on disk.
   const diff = result.match(/^[-+]<button>.*<\/button>$/gm);
@@ -67,7 +69,7 @@ try {
   console.log('Duet | Real MCP + Git | Offline scripted worker');
   console.log('\n1. Start with a clean checkout');
   console.log('$ cat ' + file);
-  console.log(run('cat', file).trimEnd());
+  console.log(read(repo).trimEnd());
   console.log('Original checkout: clean');
 
   const request = 'Clarify the checkout button.';
@@ -113,10 +115,10 @@ try {
   console.log('\n4. Apply only the revision');
   console.log('task_apply  revision 2');
   console.log('$ cat ' + file);
-  console.log(run('cat', file).trimEnd());
+  console.log(read(repo).trimEnd());
   console.log('$ git status --short');
   console.log(status.trimEnd());
   console.log('Unstaged. No new commit.');
 } finally {
-  try { await client.close(); } finally { fs.rmSync(home, { recursive: true, force: true }); }
+  try { await client.close(); } finally { fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 }

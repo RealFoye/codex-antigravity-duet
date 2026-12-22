@@ -47,7 +47,7 @@ function release(version, edits, note) {
   pkg.version = version;
   fs.writeFileSync(path.join(DEV, 'package.json'), JSON.stringify(pkg, null, 2) + '\n');
   const log = fs.readFileSync(path.join(DEV, 'CHANGELOG.md'), 'utf8');
-  fs.writeFileSync(path.join(DEV, 'CHANGELOG.md'), log.replace('# Changelog / 更新日志\n\n', `# Changelog / 更新日志\n\n## ${version} — 2026-12-31\n\n- **${note}.** More words.\n\n中文：略。\n\n`));
+  fs.writeFileSync(path.join(DEV, 'CHANGELOG.md'), log.replace(/# Changelog \/ 更新日志\r?\n\r?\n/, `# Changelog / 更新日志\n\n## ${version} — 2026-12-31\n\n- **${note}.** More words.\n\n中文：略。\n\n`));
   sh(DEV, 'git', 'commit', '-qam', `release ${version}`);
   sh(DEV, 'git', 'push', '-q', 'origin', 'HEAD:main');
 }
@@ -76,7 +76,7 @@ before(async () => {
   sh(TMP, 'git', 'clone', '-q', '--bare', DEV, ORIGIN);
   sh(DEV, 'git', 'remote', 'add', 'origin', ORIGIN);
   sh(TMP, 'git', 'clone', '-q', ORIGIN, WORK);
-  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(WORK, 'node_modules'));
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(WORK, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
   fs.mkdirSync(path.join(HOME, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.codex', 'config.toml'), 'model = "x"\n');
   assert.equal(duet('install', '--agents', 'codex,antigravity').code, 0);

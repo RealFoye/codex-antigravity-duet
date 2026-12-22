@@ -22,6 +22,13 @@ test('plain reading commands, pipes and harmless redirections are allowed', () =
     'echo "a > b; c"',
     "grep -E 'x|y' file",
     '/usr/bin/grep -c . a.txt b.txt',
+    'dir src',
+    'type README.md',
+    'findstr /n TODO src',
+    'Get-Content README.md',
+    'Get-ChildItem -Recurse src',
+    'Select-String -Pattern TODO src',
+    'git status 2>NUL',
   ]) assert.equal(isReadOnlyCommand(cmd), true, cmd);
 });
 
@@ -58,6 +65,11 @@ test('anything that writes, deletes or runs other programs is refused', () => {
     'cat <<EOF\nx\nEOF',
     'diff <(ls a) <(ls b)',
     'echo "unterminated',
+    'Set-Content out.txt "hi"',
+    'Get-Content a.txt > b.txt',
+    'Remove-Item -Recurse build',
+    'powershell -Command "Remove-Item x"',
+    'cmd /c del a.txt',
     '',
   ]) assert.equal(isReadOnlyCommand(cmd), false, cmd);
 });

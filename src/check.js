@@ -2,9 +2,9 @@
 // finished, so "the agent says it is done" can be told apart from "it works". The command
 // runs in Codex's sandbox: it can write only inside the task's folder, and has no network.
 import fs from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { parseCommand } from './readonly-cmd.js';
-import { codexBin } from './paths.js';
+import { codexBin, spawnCmd, spawnCmdSync, stopProcessTree } from './paths.js';
 import { hub } from './hub.js';
 import { tail } from './runner.js';
 
@@ -48,7 +48,7 @@ let sandboxOk = null;
 /** Whether this Codex can run a command in its sandbox (`codex sandbox -P :workspace`). */
 function sandboxAvailable(dir) {
   if (sandboxOk === null) {
-    const r = spawnSync(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', 'true'], { encoding: 'utf8', timeout: 30000 });
+    const r = spawnCmdSync(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', process.execPath, '-e', ''], { encoding: 'utf8', timeout: 30000 });
     sandboxOk = r.status === 0;
   }
   return sandboxOk;
@@ -77,11 +77,11 @@ export async function runCheck(command, dir) {
     // CI=1 keeps test runners from waiting for input; NODE_TEST_CONTEXT would make `node --test` skip its files.
     const env = { ...process.env, CI: '1' };
     delete env.NODE_TEST_CONTEXT;
-    const child = spawn(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', ...argv], { cwd: dir, env });
+    const child = spawnCmd(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', ...argv], { cwd: dir, env });
     const add = (c) => { out = (out + c).slice(-20000); };
     child.stdout.setEncoding('utf8').on('data', add);
     child.stderr.setEncoding('utf8').on('data', add);
-    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: null, output: out, timedOut: true }); }, TIMEOUT_MS());
+    const timer = setTimeout(() => { stopProcessTree(child.pid, { forceAfterMs: 0 }); resolve({ code: null, output: out, timedOut: true }); }, TIMEOUT_MS());
     child.on('error', (e) => { clearTimeout(timer); resolve({ code: null, output: `${out}\n${e.message}` }); });
     child.on('close', (c) => { clearTimeout(timer); resolve({ code: c, output: out }); });
   });

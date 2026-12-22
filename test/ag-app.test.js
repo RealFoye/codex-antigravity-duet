@@ -70,6 +70,7 @@ before(async () => {
 
 after(() => {
   app?.kill();
+  hubMod?.closeHub();
   fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 

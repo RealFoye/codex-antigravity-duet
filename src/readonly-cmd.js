@@ -9,6 +9,10 @@ const READERS = new Set([
   'echo', 'printf', 'file', 'stat', 'du', 'df', 'sort', 'uniq', 'cut', 'tr', 'diff', 'cmp', 'comm',
   'basename', 'dirname', 'realpath', 'readlink', 'which', 'whoami', 'date', 'uname', 'nl', 'column',
   'jq', 'md5', 'md5sum', 'shasum', 'sha1sum', 'sha256sum', 'true', 'test', 'cd', 'git',
+  // Windows CMD & PowerShell pure read-only equivalents (matched case-insensitively below).
+  'dir', 'type', 'findstr', 'where', 'get-content', 'gc', 'get-childitem', 'gci', 'select-string',
+  'sls', 'get-location', 'gl', 'get-item', 'gi', 'get-filehash', 'measure-object', 'select-object',
+  'sort-object',
 ]);
 const GIT_READS = new Set(['status', 'log', 'diff', 'show', 'ls-files', 'ls-tree', 'grep', 'blame', 'rev-parse', 'describe', 'shortlog', 'cat-file', 'rev-list']);
 // Options that write a file or run another program, per command.
@@ -20,7 +24,8 @@ const BAD_OPTIONS = {
   fd: /^(-x|-X|--exec|--exec-batch)/,
   git: /^(--output|--ext-diff|-O|--open-files-in-pager)/,
 };
-const SAFE_REDIRECT_TARGETS = new Set(['/dev/null', '&1', '&2']);
+const SAFE_REDIRECT_TARGETS = new Set(['/dev/null', '&1', '&2', 'nul', '$null']);
+const isSafeRedirectTarget = (w) => Boolean(w && SAFE_REDIRECT_TARGETS.has(w.toLowerCase()));
 
 /** Split a command into simple commands (arrays of words), or null if it uses anything risky. */
 export function parseCommand(cmd) {
@@ -62,7 +67,7 @@ export function parseCommand(cmd) {
         // &>file
         i++;
         const t = readTarget(cmd, i + 1);
-        if (!t || !SAFE_REDIRECT_TARGETS.has(t.word)) return null;
+        if (!t || !isSafeRedirectTarget(t.word)) return null;
         i = t.end - 1;
       } else return null; // background job
     } else if (c === '>' || c === '<') {
@@ -75,7 +80,7 @@ export function parseCommand(cmd) {
       if (c === '<' && cmd[i + 1] === '<') return null; // here-docs
       const t = readTarget(cmd, j);
       if (!t) return null;
-      if (c === '>' && !SAFE_REDIRECT_TARGETS.has(t.word)) return null; // writes a file
+      if (c === '>' && !isSafeRedirectTarget(t.word)) return null; // writes a file
       if (fd && !/^\d+$/.test(fd)) return null;
       i = t.end - 1;
     } else {
@@ -105,11 +110,12 @@ export function isReadOnlyCommand(cmd) {
   const segments = parseCommand(cmd);
   if (!segments?.length) return false;
   for (const words of segments) {
-    const name = words[0].split('/').pop();
+    const rawName = words[0].split(/[\\/]/).pop();
+    const name = rawName.toLowerCase().replace(/\.exe$/i, '');
     if (!READERS.has(name)) return false; // also refuses VAR=value prefixes
     const bad = BAD_OPTIONS[name];
     if (bad && words.slice(1).some((w) => bad.test(w))) return false;
-    if (words.slice(1).some((w) => /^--output\b/.test(w))) return false;
+    if (words.slice(1).some((w) => /^--output\b/i.test(w))) return false;
     if (name === 'git') {
       let k = 1;
       // Global options that only select where/how to read.

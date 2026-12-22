@@ -12,7 +12,7 @@
 
 ## 三步跑通演示
 
-需要 Node.js 22.13+、npm、Git 和兼容 POSIX 的终端（如 macOS 的终端）。前两条命令下载项目和依赖，演示本身在临时仓库里离线运行，不用登录编程助手，也不会改动你的助手配置。
+需要 Node.js 22.13+、npm 和 Git（支持 macOS、Linux 与 Windows）。前两条命令下载项目和依赖，演示本身在临时仓库里离线运行，不用登录编程助手，也不会改动你的助手配置。
 
 ```sh
 git clone https://github.com/RealFoye/codex-antigravity-duet.git
@@ -66,7 +66,7 @@ node scripts/demo.mjs
 
 把下面这段话复制给 Codex、Antigravity、Claude Code，或者任何能用终端的 agent：
 
-> 请在这台电脑上安装 https://github.com/RealFoye/codex-antigravity-duet 。先阅读它的 README.zh-CN.md 和 docs/AGENT_START.md，按里面的步骤做。改我的任何配置之前，先按 AGENT_START.md 问我几个问题，告诉我具体会改什么，等我同意再动手。装完运行 `node bin/duet.js verify`，把结果告诉我。
+> 请在这台电脑上安装 https://github.com/RealFoye/codex-antigravity-duet 。先阅读它的 README.zh-CN.md 和 docs/AGENT_START.md，按里面的步骤做。改我的任何配置之前，先按 AGENT_START.md 问我几个问题，告诉我具体会改什么，等我同意再动手。如果这台是 Windows 电脑且有客户端、命令行或配置目录不在默认路径，请自行在我本机排查定位并适配。装完运行 `node bin/duet.js verify`，把结果告诉我。
 
 agent 会先看看你的环境，问你几个问题（用哪些 App、能不能改它们的配置、duet 放在哪），然后安装，最后运行 `verify` 自检：按所选 App 实际的方式把 duet 启动一遍，不用任何 token。它照着做的步骤写在 [docs/AGENT_START.md](docs/AGENT_START.md)。
 
@@ -86,7 +86,7 @@ agent 会先看看你的环境，问你几个问题（用哪些 App、能不能�
 
 ## 手动安装
 
-需要：Node 22.13+，以及下面至少两个：Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App、Claude Code（本机原生 `claude` 命令行或 Claude Cage 0.2.8+）。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
+需要：Node 22.13+，以及下面至少两个：Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App、Claude Code（本机原生 `claude` 命令行或 Claude Cage 0.2.8+）。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。支持 macOS、Linux 与 Windows（**Windows CI 已通过，真实 Windows 客户端待验收**；若 Windows 上某些客户端或命令行路径不固定，让你的 Agent 按 [docs/AGENT_START.md](docs/AGENT_START.md) 在本机自行查找适配即可）。
 
 1. 下载 duet 并安装依赖。装好后别挪这个文件夹：两个 App 都从这里运行 duet。
 
@@ -374,4 +374,4 @@ npm test
 npm run clean-install
 ```
 
-它把要提交的代码复制到临时文件夹，从零安装，再跑测试、`install` 和 `verify`，看看别人刚下载 duet 时能不能装好、能不能用。GitHub Actions 每次推送都会在 macOS 和 Linux 上跑测试和这项检查。每个版本改了什么：[CHANGELOG.md](CHANGELOG.md)。
+它把要提交的代码复制到临时文件夹，从零安装，再跑测试、`install` 和 `verify`，看看别人刚下载 duet 时能不能装好、能不能用。GitHub Actions 每次推送都会在 macOS、Linux 和 Windows 上跑测试和这项检查。每个版本改了什么：[CHANGELOG.md](CHANGELOG.md)。

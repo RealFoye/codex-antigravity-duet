@@ -1,39 +1,213 @@
-// Every filesystem location duet touches, in one place.
-// All of them follow $HOME, so tests can point HOME at a temp dir.
+// Every filesystem location duet touches, plus cross-platform executable lookup,
+// safe `.cmd` / `.mjs` launching, path comparison, and process-tree termination.
+// All paths follow $HOME first (so tests can isolate with a temp HOME), then
+// USERPROFILE / os.homedir().
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-const home = () => process.env.HOME || os.homedir();
+const execFileP = promisify(execFile);
+
+export const IS_WIN = process.platform === 'win32';
+export const home = () => process.env.HOME || (IS_WIN ? process.env.USERPROFILE : '') || os.homedir();
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const CLI_PATH = path.join(PROJECT_ROOT, 'bin', 'duet.js');
 
+export function realpathNative(p) {
+  try { return (fs.realpathSync.native || fs.realpathSync)(p); } catch { return path.resolve(p); }
+}
+
+/** Normalize a path for equality / containment checks (case-insensitive on Windows). */
+export function normPath(p) {
+  const r = path.resolve(realpathNative(p));
+  return IS_WIN ? r.toLowerCase() : r;
+}
+
+export const samePath = (a, b) => Boolean(a && b && normPath(a) === normPath(b));
+
+export function pathInside(dir, root) {
+  if (!dir || !root) return false;
+  const d = normPath(dir);
+  const r = normPath(root);
+  return d === r || d.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+}
+
+/**
+ * Unwrap a standard npm `cmd-shim` `.cmd` wrapper into `[nodeExe, ...flags, scriptPath]`,
+ * avoiding `cmd.exe` quoting/newline limits and shell injection completely.
+ * Returns null if the `.cmd` file is not a recognizable npm Node shim.
+ */
+export function unwrapNpmCmdShim(cmdFile, { nodeExe = process.execPath } = {}) {
+  let text;
+  try { text = fs.readFileSync(cmdFile, 'utf8'); } catch { return null; }
+  if (!/SET\s+dp0=%~dp0/i.test(text)) return null;
+  // Standard npm cmd-shim final line: `"%_prog%"  "%dp0%\node_modules\...\cli.js" %*`
+  const m = /"%_prog%"\s+([^\r\n]+?)\s+%\*/i.exec(text);
+  if (!m) return null;
+  const rawTokens = m[1].match(/"[^"]*"|\S+/g);
+  if (!rawTokens?.length) return null;
+  const dir = path.dirname(cmdFile);
+  const resolved = [];
+  let scriptFound = false;
+  for (const tok of rawTokens) {
+    const clean = tok.replace(/^"|"$/g, '');
+    if (/^%dp0%[\\/]/i.test(clean)) {
+      const rel = clean.slice(6).replace(/[\\/]+/g, path.sep);
+      const target = path.resolve(dir, rel);
+      if (!/\.(mjs|cjs|js)$/i.test(target) || !fs.existsSync(target)) return null;
+      resolved.push(target);
+      scriptFound = true;
+    } else if (/^-[A-Za-z0-9._=-]+$/.test(clean)) {
+      resolved.push(clean);
+    } else {
+      return null;
+    }
+  }
+  return scriptFound ? { cmd: nodeExe, prefixArgs: resolved } : null;
+}
+
+/** Escape one argument for Windows `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`. */
+export function quoteCmdArg(arg) {
+  const s = String(arg);
+  if (/[\r\n\0]/.test(s)) {
+    throw new Error('Cannot pass newline or NUL byte directly to a Windows .cmd/.bat wrapper; use a native .exe or Node entrypoint.');
+  }
+  const quoted = `"${s.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+  return quoted.replace(/[()%!^"<>&|]/g, '^$&');
+}
+
+/** Build a `cmd.exe /d /s /c` command string for a `.cmd` / `.bat` file. */
+export function buildCmdLine(bin, args = []) {
+  return `"${quoteCmdArg(bin)}${args.length ? ' ' + args.map(quoteCmdArg).join(' ') : ''}"`;
+}
+
+/**
+ * Resolve a binary + argv for safe cross-platform execution without a shell when possible.
+ * - On POSIX: runs `bin` directly.
+ * - On Windows:
+ *   - Resolves bare command names (e.g. `npm`, `codex`) via `which()`.
+ *   - Runs `.mjs` / `.cjs` / `.js` scripts directly via `process.execPath` (handles shebang scripts in tests).
+ *   - Unwraps standard npm `.cmd` shims directly to `node <script.js>` (no `cmd.exe`, preserves multiline args).
+ *   - Falls back to `cmd.exe /d /s /c` with `windowsVerbatimArguments: true` for generic `.cmd`/`.bat` files.
+ */
+export function resolveExec(bin, args = [], { platform = process.platform, nodeExe = process.execPath } = {}) {
+  if (platform !== 'win32') return { cmd: bin, args, opts: {} };
+  let target = String(bin || '');
+  if (target && !/[\\/]/.test(target) && !/^[A-Za-z]:/.test(target)) {
+    target = which(target) || target;
+  }
+  if (/\.(mjs|cjs|js)$/i.test(target)) {
+    return { cmd: nodeExe, args: [target, ...args], opts: { windowsHide: true } };
+  }
+  if (/\.(cmd|bat)$/i.test(target)) {
+    const unwrapped = unwrapNpmCmdShim(target, { nodeExe });
+    if (unwrapped) {
+      return { cmd: unwrapped.cmd, args: [...unwrapped.prefixArgs, ...args], opts: { windowsHide: true } };
+    }
+    return {
+      cmd: process.env.ComSpec || 'cmd.exe',
+      args: ['/d', '/s', '/c', buildCmdLine(target, args)],
+      opts: { windowsVerbatimArguments: true, windowsHide: true },
+    };
+  }
+  return { cmd: target, args, opts: { windowsHide: true } };
+}
+
+export function spawnCmd(bin, args = [], options = {}) {
+  const r = resolveExec(bin, args);
+  return spawn(r.cmd, r.args, { ...r.opts, ...options });
+}
+
+export function spawnCmdSync(bin, args = [], options = {}) {
+  const r = resolveExec(bin, args);
+  return spawnSync(r.cmd, r.args, { ...r.opts, ...options });
+}
+
+export function execCmdSync(bin, args = [], options = {}) {
+  const r = resolveExec(bin, args);
+  return execFileSync(r.cmd, r.args, { ...r.opts, ...options });
+}
+
+export function execCmd(bin, args = [], options = {}) {
+  const r = resolveExec(bin, args);
+  return execFileP(r.cmd, r.args, { ...r.opts, ...options });
+}
+
+/** Terminate a process (and on Windows its entire child tree). */
+export function stopProcessTree(pid, { forceAfterMs = 1500 } = {}) {
+  if (!pid) return;
+  if (IS_WIN) {
+    const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    if (r.status !== 0) {
+      try { process.kill(pid); } catch { /* already gone */ }
+    }
+    return;
+  }
+  try { process.kill(pid, 'SIGTERM'); } catch { return; }
+  if (forceAfterMs > 0) {
+    setTimeout(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }, forceAfterMs).unref();
+  }
+}
+
 /**
  * duet MCP servers that started before duet's code last changed: an app keeps running the
- * old version until it restarts the server. [{side, pid, started}] (empty if `ps` is unavailable).
+ * old version until it restarts the server. [{side, pid, started}] (empty if process lookup is unavailable).
  */
 /** Every duet MCP server process running now: [{side, pid, started}]. */
 export const duetServerProcesses = () => (process.env.DUET_SKIP_SERVER_CHECK === '1' ? [] : outdatedServers(Number.MAX_SAFE_INTEGER));
 
-export function outdatedServers(changedAt = null) {
-  if (process.env.DUET_SKIP_SERVER_CHECK === '1' && changedAt === null) return []; // tests: ignore servers running on this machine
+function parseWinDate(val) {
+  if (!val) return NaN;
+  const ms = /\/Date\((\d+)\)\//.exec(String(val));
+  if (ms) return Number(ms[1]);
+  return Date.parse(String(val));
+}
+
+function listProcesses() {
+  if (IS_WIN) {
+    try {
+      const ps = 'Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" | Select-Object ProcessId,CreationDate,CommandLine | ConvertTo-Json -Compress';
+      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (!out) return [];
+      const parsed = JSON.parse(out);
+      const rows = Array.isArray(parsed) ? parsed : [parsed];
+      return rows
+        .map((r) => ({ pid: Number(r.ProcessId), started: parseWinDate(r.CreationDate), cmd: String(r.CommandLine || '') }))
+        .filter((r) => r.pid && Number.isFinite(r.started) && r.cmd);
+    } catch {
+      return [];
+    }
+  }
   let out = '';
   try { out = execFileSync('ps', ['-axo', 'pid=,lstart=,command='], { encoding: 'utf8', timeout: 5000 }); } catch { return []; }
+  const found = [];
+  for (const line of out.split('\n')) {
+    const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/.exec(line);
+    if (!m) continue;
+    const started = Date.parse(m[2].replace(/\s+/g, ' '));
+    if (started) found.push({ pid: Number(m[1]), started, cmd: m[3] });
+  }
+  return found;
+}
+
+export function outdatedServers(changedAt = null) {
+  if (process.env.DUET_SKIP_SERVER_CHECK === '1' && changedAt === null) return []; // tests: ignore servers running on this machine
   let newest = changedAt ?? 0;
   if (changedAt === null) {
     for (const dir of ['src', 'bin']) {
       for (const f of fs.readdirSync(path.join(PROJECT_ROOT, dir))) newest = Math.max(newest, fs.statSync(path.join(PROJECT_ROOT, dir, f)).mtimeMs);
     }
   }
+  const needle = IS_WIN ? CLI_PATH.toLowerCase() : CLI_PATH;
   const found = [];
-  for (const line of out.split('\n')) {
-    const m = /^\s*(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)$/.exec(line);
-    if (!m || !m[3].includes(CLI_PATH) || !/\smcp\s+--as\s+(\S+)/.test(m[3])) continue;
-    const started = Date.parse(m[2].replace(/\s+/g, ' '));
-    if (started && started < newest - 1000) found.push({ side: /--as\s+(\S+)/.exec(m[3])[1], pid: Number(m[1]), started });
+  for (const proc of listProcesses()) {
+    const hay = IS_WIN ? proc.cmd.toLowerCase() : proc.cmd;
+    if (!hay.includes(needle) || !/\smcp\s+--as\s+(\S+)/.test(proc.cmd)) continue;
+    if (proc.started < newest - 1000) found.push({ side: /--as\s+(\S+)/.exec(proc.cmd)[1], pid: proc.pid, started: proc.started });
   }
   return found;
 }
@@ -85,10 +259,26 @@ export function ensureDir(dir) {
   return dir;
 }
 
-/** Find an executable on PATH (no shell). */
-export function which(name) {
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    if (!dir) continue;
+/** Find an executable on PATH (no shell). On Windows checks PATHEXT (.exe/.cmd/.bat/.com) first. */
+export function which(name, { platform = process.platform, env = process.env } = {}) {
+  const pathVal = env.PATH || env.Path || '';
+  const dirs = pathVal.split(platform === 'win32' ? ';' : ':').filter(Boolean);
+  if (platform === 'win32') {
+    const hasExt = Boolean(path.extname(name));
+    const pathext = (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean);
+    const suffixes = hasExt ? [''] : [...pathext.map((e) => e.toLowerCase()), ...pathext];
+    const uniqueSuffixes = [...new Set(suffixes)];
+    for (const dir of dirs) {
+      for (const ext of uniqueSuffixes) {
+        const p = path.join(dir, name + ext);
+        try {
+          if (fs.statSync(p).isFile()) return p;
+        } catch { /* keep looking */ }
+      }
+    }
+    return null;
+  }
+  for (const dir of dirs) {
     const p = path.join(dir, name);
     try {
       fs.accessSync(p, fs.constants.X_OK);
@@ -98,17 +288,26 @@ export function which(name) {
   return null;
 }
 
-// CLIs bundled in the desktop apps. The ChatGPT app's copy is what its Codex uses and is
-// usually the newest; the model catalog depends on the client version, so newest wins.
-const codexAppBins = () => (process.env.DUET_CODEX_APP_BIN ? [process.env.DUET_CODEX_APP_BIN] : [
-  '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
-  '/Applications/Codex.app/Contents/Resources/codex',
-]);
+// CLIs bundled in desktop apps. On macOS the ChatGPT / Codex app often ships a newer CLI
+// than standalone installs; on Windows we also check common per-user app/npm locations.
+const codexAppBins = () => {
+  if (process.env.DUET_CODEX_APP_BIN) return [process.env.DUET_CODEX_APP_BIN];
+  if (IS_WIN) {
+    return [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Codex', 'resources', 'codex.exe') : '',
+      process.env.APPDATA ? path.join(process.env.APPDATA, 'npm', 'codex.cmd') : '',
+    ].filter(Boolean);
+  }
+  return [
+    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+    '/Applications/Codex.app/Contents/Resources/codex',
+  ];
+};
 let codexBinCache;
 
 function codexVersion(bin) {
   try {
-    const out = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
+    const out = execCmdSync(bin, ['--version'], { encoding: 'utf8', timeout: 8000, stdio: ['ignore', 'pipe', 'ignore'] });
     const m = out.match(/(\d+)\.(\d+)\.(\d+)/);
     return m ? m.slice(1).map(Number) : null;
   } catch { return null; }
@@ -124,7 +323,8 @@ const newer = (a, b) => { for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return 
 export function codexBin() {
   if (process.env.DUET_CODEX_BIN) return process.env.DUET_CODEX_BIN;
   if (codexBinCache) return codexBinCache;
-  const candidates = [...new Set([which('codex'), path.join(home(), '.local', 'bin', 'codex'), ...codexAppBins()])]
+  const localCand = path.join(home(), '.local', 'bin', IS_WIN ? 'codex.exe' : 'codex');
+  const candidates = [...new Set([which('codex'), localCand, ...codexAppBins()])]
     .filter((p) => p && fs.existsSync(p))
     .map((p) => ({ p, v: codexVersion(p) }))
     .filter((c) => c.v);
@@ -133,7 +333,9 @@ export function codexBin() {
   return codexBinCache;
 }
 
-/** A stable node path for MCP configs: prefer the PATH shim over a versioned install dir. */
+/** A stable node path for MCP configs: prefer the PATH shim (real .exe on Windows) over a versioned install dir. */
 export function nodeBin() {
-  return which('node') || process.execPath;
+  const found = which('node');
+  if (IS_WIN) return (found && /\.exe$/i.test(found)) ? found : process.execPath;
+  return found || process.execPath;
 }

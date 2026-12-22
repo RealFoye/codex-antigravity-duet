@@ -13,7 +13,7 @@ const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-review-'));
 const REPO = path.join(HOME, 'repo');
 const git = (...a) => execFileSync('git', ['-C', REPO, ...a], { encoding: 'utf8' });
 const inRepo = (f) => path.join(REPO, f);
-const readRepo = (f) => fs.readFileSync(inRepo(f), 'utf8');
+const readRepo = (f) => fs.readFileSync(inRepo(f), 'utf8').replace(/\r\n/g, '\n');
 
 let tasks;
 
@@ -43,13 +43,18 @@ before(async () => {
   tasks = await import('../src/tasks.js');
 });
 
-after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+after(async () => {
+  (await import('../src/hub.js')).closeHub();
+  fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
+
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 test('an edit task lists only the files the agent changed, with the diff', async () => {
   const t = await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: REPO, allow_edits: true, prompt: 'WRITE:README.md=new readme;WRITE:src/new.js=hello;' });
   const d = await tasks.waitFor(t.id, 20);
   assert.equal(d.status, 'done', d.error);
-  assert.match(d.result, new RegExp(`Files changed by this task \\(already in ${fs.realpathSync(REPO)}\\)`));
+  assert.match(d.result, new RegExp(`Files changed by this task \\(already in ${escRe((fs.realpathSync.native || fs.realpathSync)(REPO))}\\)`));
   assert.match(d.result, /README\.md \| 2 \+-/);
   assert.match(d.result, /src\/new\.js \(new file\)/);
   assert.match(d.result, /^-old readme$/m);

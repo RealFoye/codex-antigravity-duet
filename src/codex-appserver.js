@@ -2,10 +2,9 @@
 // IDE extensions use. Threads started through it are ordinary Codex threads: the
 // Codex app lists them under the project of their folder, and the user can open
 // and continue them there.
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths } from './paths.js';
+import { paths, pathInside, spawnCmd, stopProcessTree } from './paths.js';
 import readline from 'node:readline';
 
 export const CLIENT_INFO = { name: 'duet', title: 'codex-antigravity-duet', version: '0.8.1' };
@@ -26,7 +25,7 @@ export class AppServer {
     this.stderr = '';
     this.exited = null;
     this.events = eventsFile ? fs.createWriteStream(eventsFile, { flags: 'a' }) : null;
-    this.child = spawn(bin, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child = spawnCmd(bin, ['app-server'], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     if (this.child.pid) onSpawn?.(this.child.pid);
     this.child.stderr.setEncoding('utf8').on('data', (c) => { this.stderr = (this.stderr + c).slice(-8000); });
     this.child.stdin.on('error', () => { /* the server died; the exit handler reports it */ });
@@ -92,12 +91,12 @@ export class AppServer {
 
   close() {
     this.events?.end();
-    if (!this.exited) { try { this.child.kill('SIGTERM'); } catch { /* gone */ } }
+    if (!this.exited && this.child?.pid) stopProcessTree(this.child.pid, { forceAfterMs: 0 });
   }
 }
 
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const inside = pathInside;
 
 /**
  * The Codex app project that holds `folder` (the deepest root containing it), creating

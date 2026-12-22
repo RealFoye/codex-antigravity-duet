@@ -51,7 +51,10 @@ before(async () => {
   tasks = await import('../src/tasks.js');
   hub = (await import('../src/hub.js')).hub();
 });
-after(() => fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+after(async () => {
+  (await import('../src/hub.js')).closeHub();
+  fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 test('install sets duet up for the agents chosen, adding it to Claude Code without touching CLAUDE.md', async () => {
   fs.mkdirSync(path.join(HOME, '.claude'), { recursive: true });

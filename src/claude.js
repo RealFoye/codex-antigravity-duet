@@ -5,6 +5,7 @@
 // waits for someone to approve: whatever would ask is denied (--permission-prompts none).
 import path from 'node:path';
 import { hub } from './hub.js';
+import { stopProcessTree } from './paths.js';
 import { claudeBin, PRETTY as NAMES } from './agents.js';
 import { resolveClaudePolicy, antigravityClaudeAllowed } from './claude-policy.js';
 import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
@@ -48,11 +49,9 @@ export function buildClaudeArgs(task, { model = task.options?.model, effort = ta
   return args;
 }
 
-/** Kill child process cleanly, escalating to SIGKILL if it ignores SIGTERM. */
+/** Kill child process cleanly, escalating to SIGKILL on POSIX or terminating process tree on Windows. */
 function stopChild(pid) {
-  if (!pid) return;
-  try { process.kill(pid, 'SIGTERM'); } catch { return; }
-  setTimeout(() => { try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ } }, 1500).unref();
+  stopProcessTree(pid, { forceAfterMs: 1500 });
 }
 
 /**

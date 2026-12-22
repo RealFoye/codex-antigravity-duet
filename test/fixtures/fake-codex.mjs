@@ -19,10 +19,10 @@ if (args[0] === 'debug' && args[1] === 'models') {
 if (args[0] === 'sandbox') {
   // `codex sandbox -P :workspace -C DIR -- CMD…`: run CMD in DIR (the real one adds the sandbox).
   if (process.env.FAKE_CODEX_NO_SANDBOX === '1') { process.stderr.write("error: unrecognized subcommand 'sandbox'\n"); process.exit(2); }
-  const { spawnSync } = await import('node:child_process');
+  const { spawnCmdSync } = await import('../../src/paths.js');
   const dir = args[args.indexOf('-C') + 1];
   const cmd = args.slice(args.indexOf('--') + 1);
-  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, stdio: 'inherit' });
+  const r = spawnCmdSync(cmd[0], cmd.slice(1), { cwd: dir, stdio: 'inherit' });
   process.exit(r.status ?? 1);
 }
 if (args[0] === 'app-server') {

@@ -5,8 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-import { paths, ensureDir } from './paths.js';
+import { paths, ensureDir, pathInside, samePath, execCmdSync } from './paths.js';
 import { cageBinPath, cageExists, resolveClaudePolicy } from './claude-policy.js';
 import { hub } from './hub.js';
 import { isAlive } from './runner.js';
@@ -14,7 +13,7 @@ import { isAlive } from './runner.js';
 export { cageBinPath as cageBin, cageExists as cageInstalled };
 
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
-const inside = (dir, root) => dir === root || dir.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+const inside = pathInside;
 const sanitizeScopeKey = (s) => String(s || 'default').toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'default';
 
 const READY_STATUS = /^(ready|ok|active|connected|authenticated|logged_in)$/i;
@@ -39,7 +38,7 @@ export function cageEnv(profile = null, { delegated = false } = {}) {
 /** Run a read-only Cage CLI command without a shell; never throws. */
 function runCageReadOnly(bin, args, { profile = null, timeoutMs = 10000 } = {}) {
   try {
-    const stdout = execFileSync(bin, args, {
+    const stdout = execCmdSync(bin, args, {
       encoding: 'utf8',
       timeout: timeoutMs,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -414,7 +413,7 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
     if (!expectedBinding.envKey || !expectedBinding.projectRoot || !expectedBinding.projectId || !expectedBinding.accountId) {
       throw new Error('This earlier Cage task is missing immutable binding metadata (environment, project ID, or stable account ID). Start a new task instead; duet will not guess.');
     }
-    if (configuredProfile && expectedBinding.configPath && realpath(configuredProfile) !== realpath(expectedBinding.configPath)) {
+    if (configuredProfile && expectedBinding.configPath && !samePath(configuredProfile, expectedBinding.configPath)) {
       throw new Error(`Cannot continue task: duet's configured Cage environment changed (${configuredProfile} vs original ${expectedBinding.configPath}). Start a new session instead.`);
     }
   }
@@ -466,7 +465,7 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
   let account = null;
 
   if (expectedBinding) {
-    if (realpath(expectedBinding.projectRoot) !== project.root || expectedBinding.projectId !== project.id) {
+    if (!samePath(expectedBinding.projectRoot, project.root) || expectedBinding.projectId !== project.id) {
       throw new Error(`Cannot continue task: the Cage project binding changed (original id="${expectedBinding.projectId}" at "${expectedBinding.projectRoot}", current id="${project.id}" at "${project.root}"). Start a new session instead.`);
     }
 
@@ -590,7 +589,7 @@ export function activeCageRuns(projectRoot = null) {
         try { fs.rmSync(full, { force: true }); } catch { /* ignore */ }
         continue;
       }
-      if (!target || !d.projectRoot || realpath(d.projectRoot) === target) {
+      if (!target || !d.projectRoot || samePath(d.projectRoot, target)) {
         live.set(d.taskId, d);
       }
     }
@@ -602,7 +601,7 @@ export function activeCageRuns(projectRoot = null) {
       const pid = t.meta.runner_pid;
       if (pid && !isAlive(pid)) continue;
       const root = t.meta.cage?.projectRoot ? realpath(t.meta.cage.projectRoot) : null;
-      if (!target || !root || root === target) {
+      if (!target || !root || samePath(root, target)) {
         if (!live.has(t.id)) live.set(t.id, { taskId: t.id, projectRoot: root, pid });
       }
     }

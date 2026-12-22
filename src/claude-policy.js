@@ -15,9 +15,8 @@
 // - If state.json is corrupted or invalid: fail closed for Claude while keeping
 //   Codex <-> Antigravity (non-Claude models) working.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { which } from './paths.js';
+import { which, home, IS_WIN } from './paths.js';
 import { loadState, saveState, CLAUDE_RUNTIMES } from './state.js';
 import { hub } from './hub.js';
 
@@ -33,7 +32,17 @@ export function isClaudeModelName(name) {
 
 /** Path where native Claude Code CLI would live (does not execute it). */
 export function nativeClaudeBin() {
-  return process.env.DUET_CLAUDE_BIN || which('claude') || path.join(process.env.HOME || os.homedir(), '.local', 'bin', 'claude');
+  if (process.env.DUET_CLAUDE_BIN) return process.env.DUET_CLAUDE_BIN;
+  const found = which('claude');
+  if (found) return found;
+  if (IS_WIN) {
+    const cands = [
+      path.join(home(), '.local', 'bin', 'claude.exe'),
+      process.env.APPDATA ? path.join(process.env.APPDATA, 'npm', 'claude.cmd') : '',
+    ].filter(Boolean);
+    return cands.find((p) => fs.existsSync(p)) || cands[0];
+  }
+  return path.join(home(), '.local', 'bin', 'claude');
 }
 
 /** Pure existence check for native Claude CLI (does not execute it). */
@@ -44,7 +53,18 @@ export function nativeClaudeExists() {
 
 /** Path where Cage CLI would live (does not execute it). */
 export function cageBinPath() {
-  return process.env.DUET_CAGE_BIN || which('cage') || path.join(process.env.HOME || os.homedir(), '.local', 'bin', 'cage');
+  if (process.env.DUET_CAGE_BIN) return process.env.DUET_CAGE_BIN;
+  const found = which('cage');
+  if (found) return found;
+  if (IS_WIN) {
+    const cands = [
+      path.join(home(), '.local', 'bin', 'cage.exe'),
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'Cage', 'cage.exe') : '',
+      process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'Cage', 'cage.exe') : '',
+    ].filter(Boolean);
+    return cands.find((p) => fs.existsSync(p)) || cands[0];
+  }
+  return path.join(home(), '.local', 'bin', 'cage');
 }
 
 /** Pure existence check for Cage CLI (does not execute it). */

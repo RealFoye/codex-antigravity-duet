@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir, nodeBin, CLI_PATH } from './paths.js';
+import { paths, ensureDir, nodeBin, CLI_PATH, spawnCmd, stopProcessTree, realpathNative, IS_WIN } from './paths.js';
 import { hub } from './hub.js';
 import { snapshot, changesSince, worktreeChanges } from './git.js';
 
@@ -92,7 +92,7 @@ function matchesPath(name, pattern) {
 export function outsideAllowed(task, changes) {
   const allowed = task.options?.allowed_paths;
   if (!allowed?.length || !changes?.names?.length) return [];
-  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const real = realpathNative;
   // Changed names are relative to the repository (or worktree) root; allowed paths to the task's folder.
   const projectRoot = real(task.meta?.worktree ? task.meta.worktree.root : changes.root);
   const base = real(task.cwd || projectRoot);
@@ -207,6 +207,7 @@ export function startRunner(task, subcommand) {
   const log = fs.openSync(path.join(dir, 'runner.log'), 'a');
   const child = spawn(nodeBin(), ['--disable-warning=ExperimentalWarning', CLI_PATH, subcommand, task.id], {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', log, log],
     env: process.env,
   });
@@ -236,7 +237,7 @@ export function cancelRunnerTask(task) {
   const cancelled = hub().updateTask(task.id, { status: 'cancelled', error: 'Cancelled.' });
   // The runner first: it stops the turn in the app (Codex turn / Antigravity conversation) where it can.
   for (const pid of [task.meta.runner_pid, task.meta.child_pid]) {
-    if (isAlive(pid)) { try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ } }
+    if (isAlive(pid)) stopProcessTree(pid, { forceAfterMs: IS_WIN ? 0 : 0 });
   }
   return cancelled;
 }
@@ -250,7 +251,7 @@ export function runJsonl(bin, args, { cwd, input = null, env, eventsFile, onEven
     const events = fs.createWriteStream(eventsFile, { flags: 'a' });
     let child;
     try {
-      child = spawn(bin, args, { cwd, env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+      child = spawnCmd(bin, args, { cwd, env, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
     } catch (e) {
       events.end();
       resolve({ code: -1, stderr: '', spawnError: e.message });
