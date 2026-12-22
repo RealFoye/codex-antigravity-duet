@@ -49,9 +49,9 @@ Then ask the user, in one message, in their language:
    and whether they often run out. Tell them, in short, what the README's "Models and quotas" section says:
    agents re-send the whole conversation on every step, so the most capable model at the highest thinking
    level can use a large part of a limit in one task; routine handed-over work usually needs a fast model at
-   low or medium. They pick models at the first handoff. If they use Antigravity and its Gemini quota tends
-   to run out, offer to set a Claude model in Antigravity as the fallback after installing
-   (`node bin/duet.js model --for antigravity <model> --fallback <claude model>`).
+   low or medium. They pick models at the first handoff. If they use Antigravity, did **not** pick Claude
+   runtime `cage` or `off`, and their Gemini quota tends to run out, offer to set a Claude model in Antigravity
+   as the fallback after installing (`node bin/duet.js model --for antigravity <model> --fallback <claude model>`).
 
 If `~/.cxag` exists, also tell them: duet used to be called cxag, and `install` moves that setup over
 (tasks, chosen models, round limit), replacing cxag's config blocks. `~/.cxag` itself is kept.
@@ -109,7 +109,11 @@ Common results:
 | `FAIL Node.js … too old` | Install Node.js 22.13 or newer, then run `install` again so the apps use it |
 | `FAIL Codex …` | Codex is not found. Install it, or set `DUET_CODEX_BIN` to its `codex` binary and run `install` again |
 | `FAIL … points to … which does not exist` | The duet folder moved. Run `node bin/duet.js install` from where it is now |
-| `FAIL Claude Code …` | The `claude` command was not found: install Claude Code, or leave Claude out with `--agents` |
+| `FAIL Claude Code: runtime` | No explicit Claude runtime is saved yet (or a legacy trace needs confirmation). Ask the user and run `node bin/duet.js claude-runtime native\|cage\|off --yes` |
+| `FAIL Claude Code …` | In `native` mode, the `claude` command was not found: install Claude Code, switch to Cage (`claude-runtime cage --yes`), or leave Claude out with `--agents` |
+| `FAIL/WARN Claude Code: Cage` | Cage is not installed, locked (`account_locked`), or stopped: unlock or run `cage start` (never fall back to native `claude`) |
+| `WARN Claude Code: Cage host plugin: not installed` | Cage → host delegation is inactive until installed: show `node bin/duet.js cage-plugin preview` and run `install --yes` only after user OK |
+| `WARN … restart duet` | An app is running an older duet shim: open a new Codex/Claude session or restart duet in Antigravity's MCP servers |
 | `WARN Antigravity app: not running` | Fine for now; tasks for Antigravity show up in the app only while it is open |
 | `FAIL/WARN Antigravity app … local interface does not answer` | Ask the user to restart the Antigravity app; if it persists, tasks for Antigravity fall back to the `agy` CLI |
 | `WARN Old cxag setup` | Run `node bin/duet.js install` again; it moves cxag over |
@@ -123,16 +127,15 @@ Tell them, briefly:
 - where duet is installed, and that `verify` passed (or what is left);
 - what changed in their config, and where the backup of `config.toml` is (`~/.duet/backups/`);
 - **what they must do now**: give only the steps for the clients they chose. Open a new Codex
-  conversation or Claude Code session, or reload duet in Antigravity if `verify` requests it;
+  conversation, start a new Claude Code session (in `native` mode) or enable the `duet-host-bridge`
+  plugin in Cage and open an authorized project (in `cage` mode), or reload duet in Antigravity if `verify` requests it;
 - **the first thing to try**: use the example `verify` gave for the chosen pair, e.g. in Antigravity,
-  "Ask Claude Code what this project does". The first handoff lists the other side's models;
+  "Ask Codex what this project does" (or for Cage, inside an authorized shared project). The first handoff lists the other side's models;
 - that after 5 rounds of back-and-forth the agents stop and ask them (`node bin/duet.js rounds <N>` changes it);
-- if Claude is set up: "Claude" can run in Claude Code (their Claude plan) or, from Codex, as a Claude model in
-  Antigravity (Antigravity's quota); the first time, they choose. Claude Code sessions duet starts are not listed in
-  the Claude app by themselves; the result gives `claude --desktop --resume <id>` to open one there;
-- how to watch usage: every result shows its tokens (and for Codex how much of its limits it used); at 90% of
-  a Codex limit duet stops and asks; `node bin/duet.js status` shows Codex's limits and Antigravity's quota per model;
-- how to remove it: `node bin/duet.js uninstall`.
+- if Claude is set up in **`native`** mode: "Claude" can run in native Claude Code (their Claude plan) or, from Codex, as a Claude model in Antigravity (Antigravity's quota); the first time, they choose. Native Claude Code sessions duet starts are not listed in the Claude app by themselves; the result gives `claude --desktop --resume <id>` to open one there;
+- if Claude is set up in **`cage`** mode: tasks only run inside authorized shared projects with a Claude Code-ready account in Cage (pin with `node bin/duet.js claude-runtime cage --cage-account <name-or-id> --yes` if multiple accounts are enabled); Antigravity Claude models are blocked while non-Claude Antigravity models work as usual; Cage → host calls are read-only by default (same-project sessions share read access, while follow-up/cancel require the originator's `control_token`); `isolate: true` toward Cage Claude is disabled in Phase 1; do not tell the user to run native host `claude --resume`;
+- how to watch usage: every result shows its tokens (and for Codex/Claude how much of their limits it used); at 90% duet stops and asks; `node bin/duet.js status` (or `--no-probe` to skip external CLI/app checks) shows current status and quotas;
+- how to remove it: `node bin/duet.js uninstall` (and `node bin/duet.js cage-plugin remove` if the Cage host plugin was installed).
 
 ---
 
@@ -140,6 +143,8 @@ Tell them, briefly:
 
 - Do not edit `~/.codex/config.toml`, `~/.codex/AGENTS.md` or the Antigravity plugin by hand; `install`
   and `uninstall` keep them consistent and backed up.
+- When the user chose `cage` or `off` (or before they have explicitly chosen a Claude runtime), never invoke native host `claude` or touch `~/.claude.json`.
+- Never install `~/.claude-cage/plugins/duet-host-bridge/` without first showing `node bin/duet.js cage-plugin preview` and getting user OK; never auto-share host directories into Cage on the user's behalf.
 - Do not run `sync --apply` without showing the preview and getting the user's OK.
 - Do not delete `~/.cxag`: isolated tasks may still have unapplied changes there. The user decides.
 - Do not start a real handoff to test the install: it uses the user's model quota. `verify` is enough.
@@ -152,5 +157,7 @@ node bin/duet.js update --check   # what is new
 node bin/duet.js update           # pull, install, verify
 ```
 
-No restart is needed: the apps use the new version from their next duet call. Tell the user only if
-`verify` asks for a restart (it does once when coming from a version before 0.7).
+Most updates apply on the next duet call without a restart. Tell the user to restart only if `verify` asks
+for it (for example once when upgrading to shim 3 in 0.9.0 from an older shim). If upgrading from `<= 0.8.1`
+with legacy Claude traces and no saved `claudeCode.runtime`, `install` will pause and ask for an explicit
+`node bin/duet.js claude-runtime native|cage|off --yes` choice rather than guessing.

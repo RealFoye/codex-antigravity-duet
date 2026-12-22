@@ -45,7 +45,7 @@ before(async () => {
   git('commit', '-qm', 'init');
   tasks = await import('../src/tasks.js');
 });
-after(() => fs.rmSync(HOME, { recursive: true, force: true }));
+after(() => fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
 test('duet await waits in the background with a heartbeat, then prints the result; --timeout gives up without stopping the task', async () => {
   const t = await tasks.delegate({ from: 'antigravity', to: 'codex', cwd: WORK, prompt: 'SLOW job' });

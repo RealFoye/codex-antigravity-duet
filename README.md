@@ -86,7 +86,7 @@ Every AI plan is different: some have plenty of quota, others run out fast. duet
 
 ## Install by hand
 
-Requires Node 22.13+ and at least two of: Codex (the CLI or Codex in ChatGPT.app), the Antigravity app, Claude Code (the `claude` CLI). Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
+Requires Node 22.13+ and at least two of: Codex (the CLI or Codex in ChatGPT.app), the Antigravity app, Claude Code (native `claude` CLI or Claude Cage 0.2.8+). Antigravity's official CLI `agy` is optional: it is used only when the app is not running. Tested on macOS.
 
 1. Get duet and its dependencies. Keep the folder where it is: both apps run duet from it.
 
@@ -151,7 +151,7 @@ node bin/duet.js update           # get it: git pull, npm ci if needed, install,
 
 The duet server that each app keeps running only passes calls on: every call runs in a fresh process with the code on disk, so after `update` the apps use the new version from their next duet call. When duet's tools themselves change, it also tells the apps to reload their tool list. A restart is needed only when the small part that stays running changes; `verify` says so when it does. A copy with local changes is not updated automatically (`update` says what to do).
 
-The UTF-8 fix changes the part that stays running (shim 2). If `verify` reports an old server, restart duet once in the affected app: open a new Codex conversation or Claude Code session, or restart duet in Antigravity's MCP servers.
+Version 0.9.0 updates the long-lived shim (shim 3) so running apps automatically reload tools when `state.json` changes. If `verify` reports an old server, restart duet once in the affected app: open a new Codex conversation or Claude Code session, or restart duet in Antigravity's MCP servers. When upgrading from `<= 0.8.1` with a legacy Claude MCP trace and no saved `claudeCode.runtime`, `duet update` / `install` pauses without invoking host `claude` until you confirm `node bin/duet.js claude-runtime native|cage|off --yes`.
 
 **Upgrading from cxag**: this project used to be called cxag. After updating, run `node bin/duet.js install` once as usual. It will:
 
@@ -308,7 +308,7 @@ Config sync works between Codex and Antigravity; Claude Code is not part of it y
 node bin/duet.js uninstall
 ```
 
-Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the Antigravity plugin, synced skills. Your own config is back as it was. `--purge` also deletes task records, messages and backups (`~/.duet/`).
+Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the Antigravity plugin, synced skills (and, in confirmed `native` mode only, the native Claude Code MCP entry). In `cage` or unconfirmed modes, `uninstall` never invokes host `claude` or deletes `~/.claude.json`; remove the optional Cage host plugin separately with `node bin/duet.js cage-plugin remove`. `--purge` also deletes task records, messages and backups (`~/.duet/`).
 
 ## How it works
 
@@ -327,7 +327,10 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
   read-only or workspace-write sandbox            app closed: agy -p, not shown in the app
 ```
 
-- Claude Code works the same way: a task for Claude runs `claude -p` in the background, in the folder of the task.
+- Native Claude Code works the same way: a task for Claude runs `claude -p` in the background, in the folder of the task.
+- Claude Cage (`claudeCode.runtime = cage`):
+  - **Host → Cage**: before launch, duet inspects Cage read-only (`cage agent call ...`), checks that `cwd` is inside an authorized mounted shared project, checks account readiness (`code_unlinked`, manual vs. auto allocation), pins immutable environment / project / account IDs, and invokes `cage account run <accountId> -- ...` (never auto-sharing directories or falling back to native `claude`).
+  - **Cage → Host**: the optional host plugin (`duet-host-bridge`, `kind: "host"`) runs `duet cage-mcp --project-dir ${PROJECT_DIR}` on the host, enforcing relative subdirectories, read-only defaults, shared same-project viewing, separate originator `control_token` authorization for `task_followup`/`task_cancel`, and server-side anti-recursion.
 - The two agents exchange only two things: **the task handed over** and **the other agent's final answer**; the sender does not see the steps in between. To watch them, open that conversation in the other app; full logs are also kept in `~/.duet/jobs/<task_id>/`. duet itself reads the approval requests in Antigravity conversations, to approve or decline them.
 - Multi-round discussions continue the other side's same conversation (Codex thread / Antigravity conversation); the other side keeps the context. [Desktop visibility depends on the backend.](#good-to-know)
 - Projects follow folders: the conversation goes into the other app's project whose folder contains the task's `cwd` (the innermost one); if there is none, a project named after the folder is created.
@@ -335,7 +338,8 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 
 ## Good to know
 
-- **Claude Code sessions are not listed in the Claude app by themselves.** duet runs Claude Code headless (`claude -p`); such sessions do not appear in the Claude desktop app's list. Each result gives the commands to open one: `claude --desktop --resume <id>` (in the Claude app) or `claude --resume <id>` (in a terminal). The first is what Claude Code offers for this, but it is not yet checked with duet.
+- **Claude Cage boundaries (Phase 1).** Host → Cage tasks only run inside authorized mounted shared projects (never auto-sharing directories or following symlink escapes), pin immutable environment/project/account IDs across follow-ups and queued `resume_after_reset` runs, and separate manual account selection from automatic allocation (`enabled: false` can still be selected explicitly, while `code_unlinked`, unknown status, or conflicting flags are rejected with zero fallback). `isolate: true` toward Cage Claude is explicitly refused (never downgraded to direct edits), Cage → host calls are read-only by default, and Antigravity Claude models are blocked while runtime is `cage` or `off`.
+- **Claude Code sessions are not listed in the Claude app by themselves.** duet runs native Claude Code headless (`claude -p`); such sessions do not appear in the Claude desktop app's list. Each native result gives the commands to open one: `claude --desktop --resume <id>` (in the Claude app) or `claude --resume <id>` (in a terminal). The first is what Claude Code offers for this, but it is not yet checked with duet. (In `cage` mode, sessions run inside Cage and never instruct running host `claude --resume`.)
 - **Claude Code runs read-only tasks in plan mode, and edits in auto mode**, and nobody is asked to approve anything: whatever would need approval is denied. In plan mode Claude Code may use a different model than the one asked for; the result says which model actually ran.
 - **Keep the Antigravity app open**: only then do tasks show up in it. With the app closed, new tasks run with the `agy` CLI in the background (not shown in the app), and conversations that live in the app can only be continued once it is open again. `duet status` shows whether the app is running.
 - **Stopped in the app**: if someone presses stop in the Antigravity app, the sending agent is told the conversation was stopped there, instead of getting an unexplained failure; `task_followup` lets it carry on in the same conversation.
@@ -354,18 +358,10 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 | `~/.duet/hub.db` | Tasks, mailbox, and your choices (both sides' models, the round limit) |
 | `~/.duet/jobs/<task_id>/` | Each task's event log and the diff of its changes; isolated tasks' git worktrees live here too |
 | `~/.duet/*-models.json` | Cached model lists for both sides |
-| `~/.duet/state.json` | What duet installed / synced (uninstall relies on it) |
+| `~/.duet/state.json` | What duet installed / synced and your chosen Claude runtime (uninstall relies on it) |
+| `~/.duet/cage-active/` | Active delegated Cage run lock files used for server-side anti-recursion |
 | `~/.duet/backups/` | Backups taken before each change to `config.toml` |
-
-## Similar projects
-
-| Project | How it differs from duet |
-| --- | --- |
-| [zbush/antigravity-codex-plugin](https://github.com/zbush/antigravity-codex-plugin) | Also two-way, through the official CLIs; no isolated review loop, mailbox, config sync or model compatibility handling |
-| [crazyzhang277/codex-antigravity-bridge](https://github.com/crazyzhang277/codex-antigravity-bridge) | Codex → Antigravity only, focused on parallel implementation in separate git worktrees |
-| [aa-blinov/agent-orchestrator](https://github.com/aa-blinov/agent-orchestrator) | Supports more agents (Claude Code, OpenCode), with synchronous calls |
-| [mcp_agent_mail](https://github.com/Dicklesworthstone/mcp_agent_mail) | A full-featured mailbox for many agents |
-| [rulesync](https://github.com/dyoshikawa/rulesync) | Syncs rules / MCP / skills across a dozen tools |
+| `~/.claude-cage/plugins/duet-host-bridge/` | Optional restricted Cage 0.2.8 host plugin (managed by `duet cage-plugin`) |
 
 ## Tests
 
@@ -373,7 +369,7 @@ Removes everything duet wrote: the blocks in `config.toml` and `AGENTS.md`, the 
 npm test
 ```
 
-Tests use a temporary HOME, a fake `codex` (with app-server), a fake `agy` and a fake Antigravity app server; your real config is never touched. They include a privacy check: nothing that would be committed may contain personal paths, email addresses or secrets (`npm run privacy-check` runs it alone).
+Tests use a temporary HOME, fake `codex` (with app-server), `agy`, `claude`, `cage`, trap binaries and a fake Antigravity app server; your real config is never touched. They include a privacy check: nothing that would be committed may contain personal paths, email addresses or secrets (`npm run privacy-check` runs it alone).
 
 Before a release:
 

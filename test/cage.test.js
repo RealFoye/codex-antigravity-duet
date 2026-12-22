@@ -23,8 +23,17 @@ const TRAP_BIN = path.join(ROOT, 'test', 'fixtures', 'trap-bin.mjs');
 
 const tmpRoots = [];
 after(() => {
-  for (const d of tmpRoots) fs.rmSync(d, { recursive: true, force: true });
+  for (const d of tmpRoots) fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
+
+async function waitUntil(pred, timeoutMs = 8000, stepMs = 50) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return true;
+    await new Promise((r) => setTimeout(r, stepMs));
+  }
+  return Boolean(pred());
+}
 
 function makeSandbox(label) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), `duet-${label}-`));
@@ -465,11 +474,11 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     assert.match(d4, /PROMPT<<MARK_4_AG_TO_CAGE>>/);
     const slowStart = textOf(await ag.callTool({ name: 'ask_claude', arguments: { prompt: 'CAGE_SLOW', cwd: sb.proj, wait_seconds: 0 } }));
     const slowId = slowStart.match(/Task (t_[0-9a-f]+)/)[1];
-    await new Promise((r) => setTimeout(r, 600));
+    const slowEvents = path.join(sb.home, '.duet', 'jobs', slowId, 'events.jsonl');
+    assert.ok(await waitUntil(() => fs.existsSync(slowEvents) && fs.readFileSync(slowEvents, 'utf8').includes('cage-slow-sess')), 'CAGE_SLOW child did not start in time');
     const cancelled = textOf(await ag.callTool({ name: 'task_cancel', arguments: { task_id: slowId } }));
     assert.match(cancelled, /CANCELLED/);
-    await new Promise((r) => setTimeout(r, 1000));
-    assert.match(fs.readFileSync(exitLog, 'utf8'), /stopped:SIGTERM/, 'cancelling a Cage task must terminate the underlying child process');
+    assert.ok(await waitUntil(() => fs.existsSync(exitLog) && /stopped:SIGTERM/.test(fs.readFileSync(exitLog, 'utf8'))), 'cancelling a Cage task must terminate the underlying child process');
 
     // 5. Cage Claude -> Mac Codex (first + task_wait + follow-up + cancel with originator control_token)
     const d5Start = await cageCl.callTool({ name: 'ask_codex', arguments: { prompt: 'MARK_5_CAGE_TO_CX', cwd: 'src', wait_seconds: 0 } });
@@ -734,7 +743,8 @@ test('Gate 3c: cage-mcp enforces allowlist, path boundaries, task ownership, rea
     const delegated = cli(env, 'delegate', '--to', 'claude', '--cwd', sb.proj, 'CAGE_SLOW');
     assert.equal(delegated.code, 0, delegated.out);
     const delId = delegated.out.match(/Started (t_[0-9a-f]+)/)[1];
-    await new Promise((r) => setTimeout(r, 600));
+    const activeLock = path.join(sb.home, '.duet', 'cage-active', `${delId}.json`);
+    assert.ok(await waitUntil(() => fs.existsSync(activeLock)), 'active Cage run lock file was not created in time');
 
     const blocked = await client.callTool({ name: 'ask_codex', arguments: { prompt: 'recursive bounce' } });
     assert.ok(blocked.isError, 'reverse delegation must be blocked while delegated Cage task is running');
@@ -742,7 +752,7 @@ test('Gate 3c: cage-mcp enforces allowlist, path boundaries, task ownership, rea
 
     // Cancel delegated task -> user-initiated reverse delegation works again!
     cli(env, 'cancel', delId);
-    await new Promise((r) => setTimeout(r, 400));
+    assert.ok(await waitUntil(() => !fs.existsSync(activeLock)), 'active Cage run lock file did not clear after cancel');
     const resumed = await client.callTool({ name: 'ask_codex', arguments: { prompt: 'USER_AFTER_DELEGATED', wait_seconds: 20 } });
     assert.ok(!resumed.isError, textOf(resumed));
     assert.match(textOf(resumed), /USER_AFTER_DELEGATED/);
@@ -829,6 +839,7 @@ test('Rework 1: Cage host MCP shares project-level viewing across sessions while
   const winC = await mcpClient(env, ['cage-mcp', '--project-dir', sb.otherProj]);
   let winA2 = null;
   let winRebound = null;
+  let slowRevId = null;
 
   try {
     // 1. A starts a task; B (separate process/session in same project) lists, inspects status, waits, and reads FULL body.
@@ -935,7 +946,7 @@ test('Rework 1: Cage host MCP shares project-level viewing across sessions while
 
     // 7. Post-wait revocation: start SLOW task in A2, wait in B, revoke project mid-wait -> B must NOT receive result!
     const slowRev = textOf(await winA2.callTool({ name: 'ask_codex', arguments: { prompt: 'SLOW SECRET_POST_REVOKE', wait_seconds: 0 } }));
-    const slowRevId = slowRev.match(/Task (t_[0-9a-f]+)/)[1];
+    slowRevId = slowRev.match(/Task (t_[0-9a-f]+)/)[1];
     const waitPromise = winB.callTool({ name: 'task_wait', arguments: { task_id: slowRevId, wait_seconds: 15 } });
     await new Promise((r) => setTimeout(r, 400));
     sb.writeCageState({
@@ -969,6 +980,7 @@ test('Rework 1: Cage host MCP shares project-level viewing across sessions while
     assert.ok(waitRebound.isError);
     assert.match(textOf(waitRebound), /not accessible from this Cage project/);
   } finally {
+    if (slowRevId) cli(env, 'cancel', slowRevId);
     await winA?.close();
     await winB?.close();
     await winC?.close();

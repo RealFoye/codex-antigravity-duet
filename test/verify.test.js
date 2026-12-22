@@ -32,7 +32,7 @@ const run = (...args) => {
   return { out: r.stdout + r.stderr, code: r.status };
 };
 let app;
-after(() => { app?.kill(); fs.rmSync(HOME, { recursive: true, force: true }); });
+after(() => { app?.kill(); fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 test('verify fails before install and says how to fix it', () => {
   const { out, code } = run('verify');

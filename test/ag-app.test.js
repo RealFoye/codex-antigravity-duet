@@ -70,7 +70,7 @@ before(async () => {
 
 after(() => {
   app?.kill();
-  fs.rmSync(HOME, { recursive: true, force: true });
+  fs.rmSync(HOME, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test('a read-only task runs in the app, in a new project named after the folder, and only reading commands are approved', async () => {

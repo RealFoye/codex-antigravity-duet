@@ -86,7 +86,7 @@ agent 会先看看你的环境，问你几个问题（用哪些 App、能不能�
 
 ## 手动安装
 
-需要：Node 22.13+，以及下面至少两个：Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App、Claude Code（`claude` 命令行）。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
+需要：Node 22.13+，以及下面至少两个：Codex（命令行或 ChatGPT.app 里的 Codex）、Antigravity App、Claude Code（本机原生 `claude` 命令行或 Claude Cage 0.2.8+）。Antigravity 官方命令行 `agy` 可选：App 没开时才用它。已在 macOS 上测试。
 
 1. 下载 duet 并安装依赖。装好后别挪这个文件夹：两个 App 都从这里运行 duet。
 
@@ -151,7 +151,7 @@ node bin/duet.js update           # 更新：git pull、必要时 npm ci、insta
 
 每个 App 里常驻的 duet 只负责转话：每次调用都在一个新进程里用磁盘上最新的代码处理，所以 `update` 之后，App 下一次调用 duet 就是新版本。duet 的工具本身有变化时，它还会通知 App 刷新工具列表。只有常驻的那一小部分改了才需要重启，到时 `verify` 会提醒。文件夹里有你自己的改动时不会自动更新（`update` 会说明怎么处理）。
 
-这次修复长文本乱码时更新了常驻服务（shim 2）。如果 `verify` 提示仍在运行旧版本，只需在对应客户端重启一次：新开一个 Codex 对话或 Claude Code 会话，或在 Antigravity 的 MCP Servers 里重启 duet。
+0.9.0 更新了常驻服务（shim 3），支持监听 `state.json` 变化自动通知刷新工具列表。如果 `verify` 提示仍在运行旧版本，只需在对应客户端重启一次：新开一个 Codex 对话或 Claude Code 会话，或在 Antigravity 的 MCP Servers 里重启 duet。从 `<= 0.8.1` 升级时，若本机仅有旧版 Claude MCP 注册痕迹而尚未保存 `claudeCode.runtime`，`duet update` / `install` 会先暂停而不调用本机 `claude`，待你运行 `node bin/duet.js claude-runtime native|cage|off --yes` 确认后再继续。
 
 **从 cxag 升级**：这个项目以前叫 cxag。更新后照样运行一次 `node bin/duet.js install`，它会自动：
 
@@ -308,7 +308,7 @@ node bin/duet.js sync --apply
 node bin/duet.js uninstall
 ```
 
-删掉 duet 写过的所有东西：`config.toml` 和 `AGENTS.md` 里的区块、Antigravity 插件、同步过去的 skills。你自己的配置恢复原样。加 `--purge` 会连任务记录、信箱和备份（`~/.duet/`）一起删。
+删掉 duet 写过的所有东西：`config.toml` 和 `AGENTS.md` 里的区块、Antigravity 插件、同步过去的 skills（仅在已确认的 `native` 模式下才会移除本机 Claude Code MCP 配置）。在 `cage` 或未确认状态下，卸载绝不执行本机 `claude` 也不会删 `~/.claude.json`；如安装了 Cage 主机插件，可用 `node bin/duet.js cage-plugin remove` 单独移除。加 `--purge` 会连任务记录、信箱和备份（`~/.duet/`）一起删。
 
 ## 工作原理
 
@@ -324,7 +324,10 @@ node bin/duet.js uninstall
    （只读 = read-only 沙箱，可改 = workspace-write）       （App 没开时改用 agy -p，不在 App 里显示）
 ```
 
-- Claude Code 也一样：给 Claude 的任务在后台用 `claude -p` 跑，在任务的文件夹里。
+- 本机原生 Claude Code 也一样：给 Claude 的任务在后台用 `claude -p` 跑，在任务的文件夹里。
+- Claude Cage 模式（`claudeCode.runtime = cage`）：
+  - **宿主机 → Cage**：启动前只读调用 `cage agent call ...` 核验 `cwd` 属于已授权挂载的共享项目、核验账号可用性（区分手动可选与自动分配，拦截 `code_unlinked`），固定不可变的环境 / 项目 / 账号稳定 ID 后，用 `cage account run <accountId> -- ...` 启动（绝不自动共享目录，也不回落到本机 `claude`）。
+  - **Cage → 宿主机**：可选主机插件（`duet-host-bridge`，`kind: "host"`）在宿主机运行 `duet cage-mcp --project-dir ${PROJECT_DIR}`，服务端强校验相对子目录、默认只读、同项目共享查看、发起者独立 `control_token` 操作校验与防递归转派。
 - 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.duet/jobs/<task_id>/`。duet 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
 - 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存。[能否在桌面端查看取决于运行方式。](#注意事项)
 - 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
@@ -332,7 +335,8 @@ node bin/duet.js uninstall
 
 ## 注意事项
 
-- **Claude Code 的会话不会自动出现在 Claude App 里**。duet 用无界面方式（`claude -p`）运行 Claude Code，这样的会话不会出现在 Claude 桌面 App 的列表里。每个结果都会给出打开它的命令：`claude --desktop --resume <编号>`（在 Claude App 里打开）或 `claude --resume <编号>`（在终端里打开）。前一个是 Claude Code 为此提供的办法，但还没有和 duet 一起实测过。
+- **Claude Cage 第一阶段边界**：宿主机 → Cage 只在已授权挂载的共享项目里运行（不自动共享、拦截软链接越界），启动、追问和排队恢复均复核不可变环境 / 项目 / 账号稳定 ID，并区分自动分配与手动可选（`enabled: false` 可显式点名使用；`code_unlinked`、未知状态或标志冲突一律拒绝且零回退）。发往 Cage Claude 的 `isolate: true` 明确拒绝（不降级成直接改原文件）；Cage → 宿主机默认只读；在 `cage` / `off` 模式下屏蔽 Antigravity 的 Claude 模型。
+- **原生 Claude Code 的会话不会自动出现在 Claude App 里**。duet 用无界面方式（`claude -p`）运行本机原生 Claude Code，这样的会话不会出现在 Claude 桌面 App 的列表里。每个原生结果都会给出打开它的命令：`claude --desktop --resume <编号>`（在 Claude App 里打开）或 `claude --resume <编号>`（在终端里打开）。前一个是 Claude Code 为此提供的办法，但还没有和 duet 一起实测过。（在 `cage` 模式下会话运行于 Cage 内，不会提示在本机运行 `claude --resume`。）
 - **Claude Code 只读任务用计划模式，改文件的任务用自动模式**，全程没人需要点批准：需要批准的操作一律拒绝。计划模式下 Claude Code 实际用的模型可能和你选的不一样，结果里会写明实际用了哪个。
 - **Antigravity App 要开着**：任务才会出现在 App 里。App 没开时，新任务改用 `agy` 命令行在后台跑（不在 App 里显示）；已经在 App 里的对话要接着聊，需要先打开 App。`duet status` 会显示 App 是否在运行。
 - **在 App 里点了停止**：派活的一方会收到「在 Antigravity App 里被停止了」，而不是一个说不清的失败；想让它接着做，用 `task_followup` 继续同一个对话。
@@ -351,18 +355,10 @@ node bin/duet.js uninstall
 | `~/.duet/hub.db` | 任务、信箱，以及你的选择（两边的模型、轮数上限） |
 | `~/.duet/jobs/<task_id>/` | 每个任务的事件日志、改动的 diff；隔离任务的 git 副本也放在这里 |
 | `~/.duet/*-models.json` | 两边模型列表的缓存 |
-| `~/.duet/state.json` | duet 装了 / 同步了什么（卸载靠它） |
+| `~/.duet/state.json` | duet 装了 / 同步了什么，以及你选择的 Claude 运行位置（卸载靠它） |
+| `~/.duet/cage-active/` | 正在运行的 Cage 派单锁文件（用于服务端防递归转派） |
 | `~/.duet/backups/` | 每次改 `config.toml` 前的备份 |
-
-## 类似项目
-
-| 项目 | 和 duet 的区别 |
-| --- | --- |
-| [zbush/antigravity-codex-plugin](https://github.com/zbush/antigravity-codex-plugin) | 同样双向、用官方命令行；没有隔离副本审查流程、信箱、配置同步、模型兼容处理 |
-| [crazyzhang277/codex-antigravity-bridge](https://github.com/crazyzhang277/codex-antigravity-bridge) | 只有 Codex → Antigravity，重点是在独立 git worktree 里并行实现 |
-| [aa-blinov/agent-orchestrator](https://github.com/aa-blinov/agent-orchestrator) | 支持更多 agent（Claude Code、OpenCode），同步调用 |
-| [mcp_agent_mail](https://github.com/Dicklesworthstone/mcp_agent_mail) | 功能完整的多 agent 信箱 |
-| [rulesync](https://github.com/dyoshikawa/rulesync) | 跨十几种工具的规则 / MCP / skills 同步 |
+| `~/.claude-cage/plugins/duet-host-bridge/` | 可选的受限 Cage 0.2.8 主机插件（由 `duet cage-plugin` 管理） |
 
 ## 测试
 
@@ -370,7 +366,7 @@ node bin/duet.js uninstall
 npm test
 ```
 
-测试用临时 HOME、假的 `codex`（含 app-server）、假的 `agy` 和假的 Antigravity App 本机服务，不碰你的真实配置。测试里包含隐私检查：要提交的文件里不能有个人路径、邮箱或密钥（单独跑：`npm run privacy-check`）。
+测试用临时 HOME、假的 `codex`（含 app-server）、`agy`、`claude`、`cage`、陷阱程序和假的 Antigravity App 本机服务，不碰你的真实配置。测试里包含隐私检查：要提交的文件里不能有个人路径、邮箱或密钥（单独跑：`npm run privacy-check`）。
 
 发布前：
 

@@ -11,6 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Hub } from '../src/hub.js';
 import { createWorktree, worktreeChanges, snapshot, changesSince } from '../src/git.js';
 import { outsideAllowed, runJsonl } from '../src/runner.js';
+import { formatFailureOutput } from '../scripts/verify-clean-install.mjs';
 
 const CLI = fileURLToPath(new URL('../bin/duet.js', import.meta.url));
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'duet-regressions-'));
@@ -168,4 +169,24 @@ test('duet await reflects a worktree closed from another round', () => {
   assert.match(cli('await', id).stdout, /Worktree: .*changes not applied yet/);
   assert.equal(cli('discard', follow.id).status, 0);
   assert.match(cli('await', id).stdout, /Worktree: .* \(discarded\)/);
+});
+
+test('clean-install failure formatter surfaces early TAP failures above a passing tail', () => {
+  const tap = [
+    '# Subtest: early broken test',
+    'not ok 1 - early broken test',
+    '  ---',
+    '  duration_ms: 12.3',
+    "  error: 'ENOTEMPTY: directory not empty'",
+    '  ...',
+    ...Array.from({ length: 80 }, (_, i) => `ok ${i + 2} - later passing test ${i + 2}`),
+    '# tests 81',
+    '# pass 80',
+    '# fail 1',
+  ].join('\n');
+  const formatted = formatFailureOutput(tap);
+  assert.match(formatted, /--- failing tests ---/);
+  assert.match(formatted, /not ok 1 - early broken test/);
+  assert.match(formatted, /ENOTEMPTY: directory not empty/);
+  assert.match(formatted, /--- tail ---[\s\S]*# fail 1/);
 });

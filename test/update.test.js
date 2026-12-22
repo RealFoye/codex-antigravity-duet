@@ -89,7 +89,7 @@ before(async () => {
 });
 after(async () => {
   await client?.close();
-  fs.rmSync(TMP, { recursive: true, force: true });
+  fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 test('the duet server an app runs leaves a heartbeat, so verify can tell whether it needs a restart', () => {
