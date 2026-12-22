@@ -54,6 +54,7 @@ node scripts/demo.mjs
   - Antigravity，只读任务：每条命令都先问，duet 只批准明确只读的命令（`ls`、`cat`、`grep`、`find`、`git log/diff/show` 等），其余一律拒绝，结果里会列出被拒绝了什么。
   - Codex 里调用 duet 的工具也不再每次询问。
 - **默认只读**：只有你说了「可以改文件」，对方才会改。每个改文件的任务都会附上它到底改了哪些文件和 diff（不会把你自己没提交的改动算到它头上）。
+  - 只读派单时，Duet 给新启动的 Codex、agy 和原生 Claude Code 子进程传入 `SHIFTNOTE_READ_ONLY=1`。Cage 内的 Claude Code 通过本次会话的设置接收标记。即使钩子事件没有权限字段，ShiftNote 也能跳过自动检查和仓库写入。已运行的 Antigravity 桌面应用使用自己的权限设置，无法继承这次派单的环境变量。
 - **任务不会丢**：每个任务由独立的后台进程执行、结果写进本地数据库。MCP 调用超时或对话关掉都不影响。
 - **防止互相踢皮球、无限循环**：
   - 被派出去的会话不能再派活：Codex 那边直接关掉了 duet；Antigravity App 里的对话想调用 duet 的工具，会被 duet 自动拒绝。即使你在 App 里把 duet 设成了「总是允许」，duet 也能认出调用来自它派出的对话并拒绝。

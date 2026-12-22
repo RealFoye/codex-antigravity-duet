@@ -8,6 +8,7 @@
   - Host → Cage: read-only pre-flight verifies Cage readiness, authorized shared projects (no auto-sharing, no symlink escapes), manual selectability vs. auto-allocation (`enabled`), Claude Code link status (`code_unlinked`), and immutable bindings (Cage environment, stable project ID, and stable account ID) across launches, follow-ups, and queued `resume_after_reset` runs; separates quota cache per environment and account ID; terminates the child process on `task_cancel`; refuses cross-environment follow-ups and Phase 1 `isolate: true` without downgrading to direct edits.
   - Cage → Host: adds `duet cage-plugin preview|install|remove` and restricted `duet cage-mcp --project-dir ${PROJECT_DIR}` enforcing project-scoped relative subdirectories, read-only defaults, shared project-level viewing (`task_list`, `project_status`, and `task_wait` with post-wait auth re-verification), separate originator `control_token` authorization for `task_followup`/`task_cancel`, and server-side anti-recursion.
 - **Non-probing status & live shim reload (shim 3).** `duet status --no-probe` inspects local state without launching external CLIs or app RPCs, and Cage status separates runtime selection, Cage reachability, host plugin registration, and live verification. The running MCP shim watches `state.json` changes and notifies apps to reload tools; restart older shims once when `duet verify` asks.
+- Read-only delegations and follow-ups now pass `SHIFTNOTE_READ_ONLY=1` to agent subprocesses and through per-session Claude Code settings in Cage.
 
 中文：
 
@@ -17,6 +18,7 @@
   - 宿主机 → Cage：启动前只读校验 Cage 就绪状态、已授权共享目录（不自动共享、拦截软链接越界）、手动可选与自动分配（`enabled`）及 Code 关联状态（`code_unlinked`），并将任务固定到 Cage 环境、项目稳定身份与账号稳定 ID（启动、追问、排队恢复均复核）；按环境和账号 ID 分隔额度缓存；取消任务同步终止底层子进程；拒绝跨环境追问；第一阶段明确拒绝发往 Cage 的 `isolate: true`（不降级成直接改原文件）。
   - Cage → 宿主机：新增 `duet cage-plugin preview|install|remove` 与受限 `duet cage-mcp --project-dir ${PROJECT_DIR}`，服务端强校验相对子目录、默认只读与防递归转派；同项目多会话共享只读查看（`task_list`、`project_status` 及长等待返回前复核授权的 `task_wait`），追问与取消另行校验发起者 `control_token`。
 - **无探测状态检查与常驻服务热刷新（shim 3）。** `duet status --no-probe` 可在不调用外部命令或应用接口的情况下检查状态，并分开报告“已选择 / Cage 可达 / 主机插件已注册 / 实机通信已验证”。常驻 MCP 服务监听 `state.json` 变更自动通知刷新工具列表；若 `duet verify` 提示旧版 shim，重启一次即可。
+- 只读派单与追问会把 `SHIFTNOTE_READ_ONLY=1` 传给助手子进程。Cage 中的 Claude Code 通过本次会话设置接收标记。
 
 ## 0.8.1 — 2026-12-15
 

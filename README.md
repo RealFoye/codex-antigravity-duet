@@ -54,6 +54,7 @@ Highlights:
   - Antigravity, read-only tasks: every command asks first; duet approves only commands that just read (`ls`, `cat`, `grep`, `find`, `git log/diff/show` …) and declines the rest, and the result lists what was declined.
   - Codex no longer asks before each call to duet's tools.
 - **Read-only by default**: the other agent changes files only when you said it may. Every task that changes files reports exactly which files and the diff (your own uncommitted changes are never counted as its work).
+  - For read-only tasks, Duet sets `SHIFTNOTE_READ_ONLY=1` in the Codex, agy and native Claude Code child processes. Cage receives the flag through Claude Code's per-session settings. ShiftNote can then skip automatic checks and repository writes even when the hook event omits the access mode. The already-running Antigravity app uses its own permission preset and cannot inherit this per-task environment variable.
 - **Tasks are not lost**: each task runs in its own background process and its result goes into a local database. An MCP call timing out, or the chat being closed, does not matter.
 - **No ping-pong, no endless loops**:
   - A session that was handed a task cannot hand work on: in Codex, duet is switched off for it; in the Antigravity app, duet declines that conversation's calls to its tools. Even if you set duet to "always allow" in the app, duet recognizes calls coming from a conversation it started and refuses them.

@@ -79,6 +79,11 @@ async function resolveClaudeLaunch(task, fallback) {
     if (wantedBackend && wantedBackend !== 'cage') {
       throw new Error(`Refusing to run a "${wantedBackend}" Claude task while Claude runtime is set to "cage". Start a new task in Cage instead.`);
     }
+    // The guest does not inherit the host environment. Set the hook flag
+    // for this Claude Code invocation only, including resumed sessions.
+    if (!task.options.allow_edits) {
+      claudeArgs.push('--settings', JSON.stringify({ env: { SHIFTNOTE_READ_ONLY: '1' } }));
+    }
     const cageMod = await import('./cage.js');
     // Re-verify the pinned immutable binding on every launch (initial, follow-up, and queued resume_after_reset).
     const binding = cageMod.preflightCageTask({
@@ -110,7 +115,7 @@ async function resolveClaudeLaunch(task, fallback) {
     bin,
     args: claudeArgs,
     cwd: workDir(task),
-    env: delegatedEnv(),
+    env: delegatedEnv(task),
     quotaScope: 'native',
     cageBinding: null,
     cageMod: null,

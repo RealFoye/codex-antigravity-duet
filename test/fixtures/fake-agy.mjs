@@ -41,7 +41,7 @@ emit({ event: 'result', result: {
   conversation_id: id,
   status: 'SUCCESS',
   response: [
-    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.DUET_DELEGATED} cwd=${process.cwd()}`,
+    `AGY RESULT conv=${id} resumed=${Boolean(resumed)} mode=${mode} model=${model} effort=${effort} delegated=${process.env.DUET_DELEGATED} cwd=${process.cwd()} shiftnote=${process.env.SHIFTNOTE_READ_ONLY ?? 'unset'}`,
     `PROMPT<<${prompt}>>`,
   ].join('\n'),
   usage: { input_tokens: 300, output_tokens: 40, thinking_tokens: 10, cache_read_tokens: 100, total_tokens: 340 },

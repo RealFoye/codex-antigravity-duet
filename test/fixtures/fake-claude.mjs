@@ -59,7 +59,7 @@ if (opt('--permission-mode') !== 'plan') {
   }
 }
 const summary = [
-  `FAKE CLAUDE resume=${opt('--resume') || 'no'} model=${opt('--model') || 'default'} effort=${opt('--effort') || 'default'} mode=${opt('--permission-mode')} prompts=${opt('--permission-prompts')} disallowed=${opt('--disallowedTools')} fallback=${opt('--fallback-model') || 'none'} delegated=${process.env.DUET_DELEGATED} cwd=${fs.realpathSync(process.cwd())}`,
+  `FAKE CLAUDE resume=${opt('--resume') || 'no'} model=${opt('--model') || 'default'} effort=${opt('--effort') || 'default'} mode=${opt('--permission-mode')} prompts=${opt('--permission-prompts')} disallowed=${opt('--disallowedTools')} fallback=${opt('--fallback-model') || 'none'} delegated=${process.env.DUET_DELEGATED} cwd=${fs.realpathSync(process.cwd())} shiftnote=${process.env.SHIFTNOTE_READ_ONLY ?? 'unset'}`,
   `name=${opt('--name') || 'none'}`,
   `SYS<<${opt('--append-system-prompt') || ''}>>`,
   `PROMPT<<${prompt}>>`,

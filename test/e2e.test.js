@@ -203,6 +203,7 @@ test('Codex tasks are read-only by default and run through codex app-server, in 
   assert.match(done.result, /PROMPT<<Review the README>>/, 'the user-visible message is just the task');
   assert.match(tasks.describe(done), /Shown in: the Codex app, project "proj"/);
   assert.match(done.result, /sandbox=read-only/);
+  assert.match(done.result, /shiftnote=1\b/);
   assert.match(done.result, /This is a read-only task: do not modify any files\./);
   assert.match(done.result, /model=cli-model/, 'config model "gpt-test" is not in the CLI catalog, so the first listed one is used');
   assert.equal(done.meta.model, 'cli-model');
@@ -219,6 +220,11 @@ test('a Codex CLI without app-server falls back to codex exec', async () => {
     const done = await tasks.waitFor((await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Old CLI', cwd: WORK })).id, 20);
     assert.equal(done.status, 'done', done.error);
     assert.equal(done.meta.backend, 'exec');
+    assert.match(done.result, /shiftnote=1\b/);
+    const follow = await tasks.followUp({ from: 'antigravity', taskId: done.id, prompt: 'Now edit', allow_edits: true });
+    const edited = await tasks.waitFor(follow.id, 20);
+    assert.equal(edited.meta.backend, 'exec');
+    assert.match(edited.result, /shiftnote=unset/);
     assert.match(done.meta.app_server_error, /app-server/);
     assert.match(done.result, /This is a read-only task: do not modify any files\./);
     assert.match(tasks.describe(done), /Shown in: not in the Codex app/);
@@ -229,6 +235,7 @@ test('allow_edits lets Codex write, and follow-ups resume the same thread with t
   const t = await tasks.delegate({ from: 'antigravity', to: 'codex', prompt: 'Add a README', cwd: WORK, allow_edits: true });
   const done = await tasks.waitFor(t.id, 20);
   assert.match(done.result, /sandbox=workspace-write/);
+  assert.match(done.result, /shiftnote=unset\b/);
   assert.doesNotMatch(done.result, /read-only task/);
 
   const f = await tasks.followUp({ from: 'antigravity', taskId: t.id, prompt: 'Now add tests' });
@@ -236,6 +243,11 @@ test('allow_edits lets Codex write, and follow-ups resume the same thread with t
   assert.equal(fd.status, 'done');
   assert.match(fd.result, /resume=fake-thread-1/);
   assert.match(fd.result, /sandbox=workspace-write/);
+  assert.match(fd.result, /shiftnote=unset/);
+  const review = await tasks.followUp({ from: 'antigravity', taskId: fd.id, prompt: 'Review only', allow_edits: false });
+  const reviewed = await tasks.waitFor(review.id, 20);
+  assert.match(reviewed.result, /sandbox=read-only/);
+  assert.match(reviewed.result, /shiftnote=1\b/);
   assert.match(fd.result, /model=cli-model/, 'follow-up keeps the model');
   assert.match(fd.result, /PROMPT<<Now add tests>>/, 'follow-ups send just the new message');
   assert.equal(fd.parent_id, t.id);
@@ -313,10 +325,13 @@ test('Antigravity tasks run agy headless in plan mode, in the given folder', asy
   const f = await tasks.followUp({ from: 'codex', taskId: t.id, prompt: 'Is it worth building?' });
   const fd = await tasks.waitFor(f.id, 20);
   assert.match(fd.result, /conv=agy-conv-1 resumed=true mode=plan/);
+  assert.match(fd.result, /shiftnote=1\b/);
   assert.match(fd.result, /PROMPT<<Is it worth building\?>>/);
 
   const w = await tasks.delegate({ from: 'codex', to: 'antigravity', prompt: 'Fix it', cwd: WORK, allow_edits: true, model: 'agy-model-b' });
-  assert.match((await tasks.waitFor(w.id, 20)).result, /mode=auto model=agy-model-b/);
+  const edited = await tasks.waitFor(w.id, 20);
+  assert.match(edited.result, /mode=auto model=agy-model-b/);
+  assert.match(edited.result, /shiftnote=unset/);
 });
 
 test('Antigravity policy denials are surfaced, and failures carry the error', async () => {

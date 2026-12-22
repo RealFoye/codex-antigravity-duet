@@ -86,7 +86,7 @@ async function runCodexAppServer(task) {
   try {
     server = await AppServer.start(codexBin(), {
       cwd,
-      env: delegatedEnv(),
+      env: delegatedEnv(task),
       eventsFile: path.join(dir, 'events.jsonl'),
       onSpawn: (pid) => h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'app-server' } }),
     });
@@ -267,7 +267,7 @@ async function runCodexExec(task) {
   const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
   const { code, stderr, spawnError } = await runJsonl(codexBin(), buildCodexArgs(task, lastFile, model), {
     cwd: workDir(task),
-    env: delegatedEnv(),
+    env: delegatedEnv(task),
     input: isFollowUp ? task.prompt : frame(task),
     eventsFile: path.join(dir, 'events.jsonl'),
     onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }); },

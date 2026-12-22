@@ -131,7 +131,7 @@ async function appServer() {
           }
         }
         const summary = [
-          `FAKE RESULT resume=${t.resumed ? p.threadId : 'no'} model=${t.model || 'default'} effort=${p.effort || 'default'} sandbox=${t.sandbox} noLoop=${t.config?.mcp_servers?.duet?.enabled === false} approval=${t.approvalPolicy} cwd=${fs.realpathSync(t.cwd)}`,
+          `FAKE RESULT resume=${t.resumed ? p.threadId : 'no'} model=${t.model || 'default'} effort=${p.effort || 'default'} sandbox=${t.sandbox} noLoop=${t.config?.mcp_servers?.duet?.enabled === false} approval=${t.approvalPolicy} cwd=${fs.realpathSync(t.cwd)} shiftnote=${process.env.SHIFTNOTE_READ_ONLY ?? 'unset'}`,
           `project=${t.projectId || 'none'} name=${t.name || threads['fake-thread-1']?.name || 'none'} delegated=${process.env.DUET_DELEGATED}`,
           `DEV<<${t.developerInstructions || ''}>>`,
           `PROMPT<<${text}>>`,
@@ -177,7 +177,7 @@ process.stdin.on('end', async () => {
     }
   }
   const summary = [
-    `FAKE RESULT resume=${resume || 'no'} model=${model} effort=${effort} sandbox=${sandbox} noLoop=${noLoop} cwd=${process.cwd()}`,
+    `FAKE RESULT resume=${resume || 'no'} model=${model} effort=${effort} sandbox=${sandbox} noLoop=${noLoop} cwd=${process.cwd()} shiftnote=${process.env.SHIFTNOTE_READ_ONLY ?? 'unset'}`,
     `PROMPT<<${input}>>`,
   ].join('\n');
   fs.writeFileSync(out, summary);

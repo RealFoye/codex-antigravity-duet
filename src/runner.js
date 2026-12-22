@@ -178,8 +178,12 @@ export function isAlive(pid) {
  * Environment for a delegated agent. DUET_DELEGATED tells any duet MCP server
  * started inside it to refuse handing work on, so two agents can't ping-pong.
  */
-export function delegatedEnv() {
-  return { ...process.env, DUET_DELEGATED: '1' };
+export function delegatedEnv(task) {
+  const env = { ...process.env, DUET_DELEGATED: '1' };
+  // Hooks can run before the agent sees the prompt. Scope the flag to this
+  // child so concurrent tasks and follow-ups use their own access mode.
+  if (!task.options.allow_edits) env.SHIFTNOTE_READ_ONLY = '1';
+  return env;
 }
 
 /**

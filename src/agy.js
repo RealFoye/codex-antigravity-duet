@@ -246,7 +246,7 @@ async function runAgyCliTask(task) {
 
   const { code, stderr, spawnError } = await runJsonl(agyBin(), buildAgyArgs(task), {
     cwd: workDir(task),
-    env: delegatedEnv(),
+    env: delegatedEnv(task),
     eventsFile: path.join(dir, 'events.jsonl'),
     onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, backend: 'cli', mode: task.options.allow_edits ? 'auto' : 'plan', model: task.options.model || 'default', bin: agyBin() } }); },
     onEvent: (ev) => {

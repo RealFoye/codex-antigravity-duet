@@ -100,6 +100,7 @@ test('a task for Claude runs headless in plan mode, reports tokens, limits and t
 
   const f = await tasks.waitFor((await tasks.followUp({ from: 'codex', taskId: t.id, prompt: 'And the tests?' })).id, 20);
   assert.match(f.result, /FAKE CLAUDE resume=claude-sess-1/);
+  assert.match(f.result, /shiftnote=1\b/);
   assert.match(tasks.describe(f), /Round: 2 of 5/);
 });
 
@@ -107,6 +108,7 @@ test('Claude edits in an isolated worktree in auto mode, and the check runs ther
   const t = await tasks.waitFor((await tasks.delegate({ from: 'codex', to: 'claude', cwd: WORK, isolate: true, prompt: "Add a test WRITE:new.test.mjs=import test from 'node:test'\ntest('new', () => {});", check: 'node --test new.test.mjs' })).id, 20);
   assert.equal(t.status, 'done', t.error);
   assert.match(t.result, /mode=auto/);
+  assert.match(t.result, /shiftnote=unset\b/);
   assert.match(t.result, /`node --test new\.test\.mjs` PASSED/);
   assert.ok(!fs.existsSync(path.join(WORK, 'new.test.mjs')));
   tasks.discardTask(t.id);

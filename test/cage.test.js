@@ -392,6 +392,7 @@ test('Gate 1 (zero misinvocation): Cage mode executes native Claude 0 times acro
   const t1 = cli(env, 'delegate', '--to', 'claude', '--cwd', sb.proj, '--wait', '20', 'GATE1_RUN');
   assert.equal(t1.code, 0, t1.out);
   assert.match(t1.out, /FAKE CAGE account=acct-1/);
+  assert.match(t1.out, /shiftnote=1\b/);
   assert.match(t1.out, /Shown in: Claude Cage/);
   assert.doesNotMatch(t1.out, /claude --resume/);
   const id1 = t1.out.match(/Task (t_[0-9a-f]+)/)[1];
@@ -399,6 +400,7 @@ test('Gate 1 (zero misinvocation): Cage mode executes native Claude 0 times acro
   const fu = cli(env, 'followup', id1, '--wait', '20', 'GATE1_FOLLOWUP');
   assert.equal(fu.code, 0, fu.out);
   assert.match(fu.out, /resume=cage-sess-acct-1/);
+  assert.match(fu.out, /shiftnote=1\b/);
 
   const fail = cli(env, 'delegate', '--to', 'claude', '--cwd', sb.proj, '--wait', '20', 'PLEASE FAIL');
   assert.equal(fail.code, 1);
@@ -478,10 +480,12 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     const d5 = textOf(await cageCl.callTool({ name: 'task_wait', arguments: { task_id: id5, wait_seconds: 20 } }));
     assert.match(d5, /claude → codex — DONE/);
     assert.match(d5, /PROMPT<<MARK_5_CAGE_TO_CX>>/);
+    assert.match(d5, /shiftnote=1\b/);
     assert.match(d5, /Folder: src \(bound Cage project\)/);
     const d5f = textOf(await cageCl.callTool({ name: 'task_followup', arguments: { task_id: id5, prompt: 'MARK_5_FOLLOWUP', control_token: tok5, wait_seconds: 20 } }));
     assert.match(d5f, /resume=fake-thread-1/);
     assert.match(d5f, /PROMPT<<MARK_5_FOLLOWUP>>/);
+    assert.match(d5f, /shiftnote=1\b/);
 
     const d5Slow = textOf(await cageCl.callTool({ name: 'ask_codex', arguments: { prompt: 'SLOW cancel from cage', wait_seconds: 0 } }));
     const id5Slow = d5Slow.match(/Task (t_[0-9a-f]+)/)[1];
@@ -493,11 +497,13 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     // 6. Cage Claude -> Mac Antigravity (first + follow-up + filtered status + scoped task_list)
     const d6 = textOf(await cageCl.callTool({ name: 'ask_antigravity', arguments: { prompt: 'MARK_6_CAGE_TO_AG', wait_seconds: 20 } }));
     assert.match(d6, /claude → antigravity — DONE/);
+    assert.match(d6, /shiftnote=1\b/);
     assert.match(d6, /PROMPT<<[\s\S]*MARK_6_CAGE_TO_AG/);
     const id6 = d6.match(/Task (t_[0-9a-f]+)/)[1];
     const tok6 = d6.match(/Control token[^:]*:\s*(ct_[0-9a-f]+)/)[1];
     const d6f = textOf(await cageCl.callTool({ name: 'task_followup', arguments: { task_id: id6, prompt: 'MARK_6_FOLLOWUP', control_token: tok6, wait_seconds: 20 } }));
     assert.match(d6f, /resumed=true/);
+    assert.match(d6f, /shiftnote=1\b/);
     assert.match(d6f, /PROMPT<<MARK_6_FOLLOWUP>>/);
 
     const ps = textOf(await cageCl.callTool({ name: 'project_status', arguments: {} }));

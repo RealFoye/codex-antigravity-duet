@@ -118,6 +118,13 @@ if (!claudeArgs) {
 // Simulate real Linux VM boundary: strip DUET_DELEGATED from guest env.
 const guestEnv = { ...process.env };
 delete guestEnv.DUET_DELEGATED;
+delete guestEnv.SHIFTNOTE_READ_ONLY;
+// Only the guest's per-session settings can supply the hook flag across this boundary.
+const settingsIndex = claudeArgs.indexOf('--settings');
+if (settingsIndex >= 0) {
+  const settings = JSON.parse(claudeArgs[settingsIndex + 1]);
+  if (settings.env?.SHIFTNOTE_READ_ONLY) guestEnv.SHIFTNOTE_READ_ONLY = settings.env.SHIFTNOTE_READ_ONLY;
+}
 
 const prompt = fs.readFileSync(0, 'utf8');
 
