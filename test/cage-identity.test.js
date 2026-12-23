@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hub } from '../src/hub.js';
 import { projectMismatch } from '../src/cage-binding.js';
+import { replacePath } from '../src/paths.js';
 import { ACCOUNT, sandbox, realShape, replaceFolder, taskId, controlToken, cleanUp } from './fixtures/cage-sandbox.mjs';
 
 after(cleanUp);
@@ -122,7 +123,7 @@ describe('host -> Cage', { concurrency: 3 }, () => {
   test('a shared path that became a link is refused: Cage would share the target by itself', () => {
     const sb = ready('fwd-link');
     const id = claudeTask(sb, sb.dir.alpha);
-    fs.renameSync(sb.dir.alpha, `${sb.dir.alpha}-old`);
+    replacePath(sb.dir.alpha, `${sb.dir.alpha}-old`);
     fs.symlinkSync(sb.dir.beta, sb.dir.alpha, process.platform === 'win32' ? 'junction' : 'dir');
     const before = sb.launches().length;
     for (const cwd of [sb.dir.alpha, sb.dir.beta]) assert.match(toClaude(sb, cwd).out, NOT_SHARED);
@@ -278,20 +279,26 @@ describe('Cage -> host', { concurrency: 3 }, () => {
     });
   });
 
-  test('a result is held back if the project changes while waiting for it', async () => {
-    const sb = ready('rev-wait');
-    await withSessions(sb, [sb.dir.alpha], async (s) => {
-      const t = await s.call('ask_codex', { prompt: 'SLOW SECRET_OF_ALPHA', wait_seconds: 0 });
-      const waiting = s.call('task_wait', { task_id: taskId(t.text), wait_seconds: 3 });
-      await new Promise((r) => setTimeout(r, 700));
-      replaceFolder(sb.dir.alpha);
-      const r = await waiting;
-      await sb.cli('cancel', taskId(t.text));
-      assert.ok(r.error, r.text);
-      assert.match(r.text, REBOUND);
-      assert.doesNotMatch(r.text, /SECRET_OF_ALPHA/);
+  for (const [change, make, reason] of [
+    ['is unshared', (sb) => sb.cage(realShape([sb.dir.beta])), /no longer an authorized mounted project/],
+    // Windows does not let a folder be replaced while an agent is working in it.
+    ...(process.platform === 'win32' ? [] : [['is replaced', (sb) => replaceFolder(sb.dir.alpha), REBOUND]]),
+  ]) {
+    test(`a result is held back if the project ${change} while waiting for it`, async () => {
+      const sb = ready(`rev-wait-${change.split(' ')[1]}`);
+      await withSessions(sb, [sb.dir.alpha], async (s) => {
+        const t = await s.call('ask_codex', { prompt: 'SLOW SECRET_OF_ALPHA', wait_seconds: 0 });
+        const waiting = s.call('task_wait', { task_id: taskId(t.text), wait_seconds: 3 });
+        await new Promise((r) => setTimeout(r, 700));
+        make(sb);
+        const r = await waiting;
+        await sb.cli('cancel', taskId(t.text));
+        assert.ok(r.error, r.text);
+        assert.match(r.text, reason);
+        assert.doesNotMatch(r.text, /SECRET_OF_ALPHA/);
+      });
     });
-  });
+  }
 
   test('several folders: one project to look at, but tasks are changed from their own folder', async () => {
     const sb = ready('rev-multi', ['main', 'lib', 'extra'], (d) => [{ workspace: d.main, folders: [d.main, d.lib] }, d.extra]);

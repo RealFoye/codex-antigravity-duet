@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { replacePath } from '../../src/paths.js';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const CLI = path.join(ROOT, 'bin', 'duet.js');
@@ -93,8 +94,12 @@ export function sandbox(label, dirs = ['alpha', 'beta']) {
 export const taskId = (s) => s.match(/(?:Task|Started) (t_[0-9a-f]+)/)[1];
 export const controlToken = (s) => s.match(/Control token[^:]*:\s*(ct_[0-9a-f]+)/)[1];
 
-/** Put a different folder at the same path, as deleting a project and cloning another there does. */
+/**
+ * Put a different folder at the same path, as deleting a project and cloning another there does.
+ * Not while an agent is working in it: Windows does not allow that, and tries again for a moment
+ * in case one that has just finished is still closing.
+ */
 export function replaceFolder(dir) {
-  fs.renameSync(dir, `${dir}-moved-away-${Date.now()}`);
+  replacePath(dir, `${dir}-moved-away-${Date.now()}`);
   fs.mkdirSync(dir);
 }
