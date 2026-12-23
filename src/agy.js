@@ -6,12 +6,12 @@
 // Neither way stops to ask for approval.
 import fs from 'node:fs';
 import path from 'node:path';
-import { which, home, paths, IS_WIN, execCmd } from './paths.js';
+import { which, home, paths, IS_WIN, execCmd, stopProcessTree } from './paths.js';
 import { hub } from './hub.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules, promptText, startOver } from './runner.js';
 import { fromAntigravity, when } from './usage.js';
 import { checkTask } from './check.js';
-import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, quotaOf } from './ag-app.js';
+import { appAvailable, appModels, resolveAppModel, runInApp, cancelInApp, conversationExists, quotaOf } from './ag-app.js';
 import { isReadOnlyCommand } from './readonly-cmd.js';
 import { antigravityClaudeAllowed, isClaudeModelName, assertAntigravityModelAllowed } from './claude-policy.js';
 import { PRETTY as NAMES } from './agents.js';
@@ -53,7 +53,7 @@ function frame(task, { app = false } = {}) {
     // In the app, this conversation can see the duet tools too; handing the work on would only go in circles.
     app ? 'Do the work yourself: do not hand this task, or parts of it, to Codex through the duet tools.' : '',
     '',
-    task.prompt,
+    promptText(task),
     '',
     '---',
     `Your final message is returned to ${from} automatically as the task result, so make it a complete,`,
@@ -67,7 +67,7 @@ function frame(task, { app = false } = {}) {
 /** Build the agy argv for a task. Exported for tests. */
 export function buildAgyArgs(task) {
   const opts = task.options || {};
-  const prompt = opts.session_id ? task.prompt : frame(task);
+  const prompt = opts.session_id && !task.meta?.reuses ? task.prompt : frame(task);
   const args = ['-p', prompt, '--output-format', 'stream-json', '--mode', opts.allow_edits ? 'auto' : 'plan'];
   if (opts.model) args.push('--model', opts.model);
   if (opts.effort) args.push('--effort', opts.effort);
@@ -157,6 +157,10 @@ async function runAgyAppTask(task, app) {
   h.updateTask(taskId, { meta: { runner_pid: process.pid, backend: 'app', model: opts.model || 'default', ...(note ? { model_note: note } : {}) } });
 
   let cascadeId = opts.session_id || null;
+  if (task.meta.reuses && !await conversationExists(app, cascadeId)) {
+    task = startOver(task);
+    cascadeId = null;
+  }
   // Stop a conversation that runs too long, goes quiet, or repeats the same command over and over.
   const watch = watchdog(task, () => { if (cascadeId) cancelInApp(app, cascadeId).catch(() => {}); });
   const onTerm = async () => {
@@ -170,7 +174,7 @@ async function runAgyAppTask(task, app) {
       cascadeId,
       folder: task.cwd,
       workspace,
-      text: opts.session_id ? task.prompt : frame(task, { app: true }),
+      text: cascadeId && !task.meta.reuses ? task.prompt : frame(task, { app: true }),
       title: `[${task.from_agent === 'user' ? 'duet' : NAMES[task.from_agent] || task.from_agent}] ${task.title}`.slice(0, 120),
       allowEdits: Boolean(opts.allow_edits),
       model,
@@ -237,7 +241,7 @@ async function runAgyCliTask(task) {
   let haveId = Boolean(task.external_id);
   const tracker = beginChanges(task);
   let childPid = null;
-  const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
+  const watch = watchdog(task, () => stopProcessTree(childPid, { forceAfterMs: 0 }));
 
   const { code, stderr, spawnError } = await runJsonl(agyBin(), buildAgyArgs(task), {
     cwd: workDir(task),

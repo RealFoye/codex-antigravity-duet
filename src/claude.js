@@ -8,7 +8,7 @@ import { hub } from './hub.js';
 import { stopProcessTree } from './paths.js';
 import { claudeBin, PRETTY as NAMES } from './agents.js';
 import { resolveClaudePolicy, antigravityClaudeAllowed } from './claude-policy.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules, promptText } from './runner.js';
 import { checkTask } from './check.js';
 import { fromClaude, saveClaudeBlocked, saveClaudeQuota, limitTracker, quotaStopPct, isLimitMessage, when } from './usage.js';
 import { getChoice } from './models.js';
@@ -88,6 +88,7 @@ async function resolveClaudeLaunch(task, fallback) {
     const binding = cageMod.preflightCageTask({
       cwd: task.cwd,
       expectedBinding: task.meta?.cage || null,
+      resuming: Boolean(task.options.session_id),
       policy,
       claudeArgs,
     });
@@ -137,6 +138,7 @@ export async function runClaudeTask(taskId) {
   if (cageMod && cageBinding) {
     cageMod.registerActiveCageRun(taskId, {
       projectRoot: cageBinding.projectRoot,
+      projectRoots: cageBinding.projectRoots,
       projectId: cageBinding.projectId,
       envKey: cageBinding.envKey,
       pid: process.pid,
@@ -145,22 +147,7 @@ export async function runClaudeTask(taskId) {
     h.updateTask(taskId, {
       meta: {
         backend: 'cage',
-        cage: {
-          version: cageBinding.version,
-          profile: cageBinding.profile,
-          configPath: cageBinding.configPath,
-          envKey: cageBinding.envKey,
-          projectId: cageBinding.projectId,
-          projectName: cageBinding.projectName,
-          projectRoot: cageBinding.projectRoot,
-          subdir: cageBinding.subdir,
-          accountId: cageBinding.accountId,
-          accountName: cageBinding.accountName,
-          accountSelector: cageBinding.accountSelector,
-          accountLabel: cageBinding.accountLabel,
-          accountKey: cageBinding.accountKey,
-          quotaScope,
-        },
+        cage: cageMod.bindingRecord(cageBinding),
       },
     });
   }
@@ -188,7 +175,7 @@ export async function runClaudeTask(taskId) {
     runOut = await runJsonl(bin, args, {
       cwd,
       env,
-      input: task.prompt,
+      input: promptText(task),
       eventsFile: path.join(dir, 'events.jsonl'),
       onSpawn: (pid) => {
         childPid = pid;

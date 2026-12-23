@@ -65,7 +65,7 @@ async function appServer() {
         return ok({ thread: { id, cwd: p.cwd } });
       }
       // A resumed thread's token totals include its earlier turns.
-      case 'thread/resume': threads[p.threadId] = { ...p, resumed: true, tokens: { inputTokens: 5000, cachedInputTokens: 3000, outputTokens: 100 } }; return ok({ thread: { id: p.threadId } });
+      case 'thread/resume': if (process.env.FAKE_CODEX_NO_THREAD === p.threadId) return fail('no rollout found for thread'); threads[p.threadId] = { ...p, resumed: true, tokens: { inputTokens: 5000, cachedInputTokens: 3000, outputTokens: 100 } }; return ok({ thread: { id: p.threadId } });
       case 'thread/name/set': threads[p.threadId].name = p.name; return ok({});
       case 'turn/interrupt': if (threads[p.threadId]) threads[p.threadId].interrupted = true; return ok({});
       case 'turn/start': {

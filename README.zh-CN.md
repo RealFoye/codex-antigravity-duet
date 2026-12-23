@@ -37,6 +37,7 @@ node scripts/demo.mjs
 | **Claude Code 与 Antigravity Claude 分离** | “Claude Code 在哪里运行”与“是否借用 Antigravity 里的 Claude 模型（独立提供方，走 Antigravity 额度）”相互独立。选择 `cage` 或 `off` 时会屏蔽 Antigravity 里的 Claude 模型，Antigravity 的非 Claude 模型不受影响。 |
 | **在哪儿接着聊** | 通过 App 派给 Codex 或 Antigravity 的任务可以在接收方项目里查看。通过命令行运行的 Antigravity 会话不显示在桌面端，Claude Code 会话可按结果中的命令恢复。 |
 | **多轮讨论** | `task_followup` 接着同一个会话说，对方记得之前的内容，可以来回讨论、互相挑错。 |
+| **一个项目一个对话** | 过一会儿在同一个项目里又让同一个 agent 做别的事，它会接着用之前那个对话，不会每次都新开一个。 |
 | **轮数上限** | 同一个会话来回到 5 轮（可改）就停下，由 agent 向你汇报进展并问要不要继续；你同意了才会再给 5 轮。不会两个 AI 自己无限聊下去把 token 耗光。 |
 | **验收命令** | 派活时带一条测试命令（`npm test`、`pytest` 等）。对方做完后，duet 在 Codex 的沙盒里跑一遍，把通过 / 失败和输出写进结果，审查的一方拿着证据开始审。 |
 | **真实用量和额度** | 每个任务显示用了多少 token（数字来自 Codex / Antigravity 自己的报告），以及用掉了多少 Codex 额度。快到 Codex 上限时 duet 会停下（任务做到一半也会停）问你，也可以等额度恢复后自动继续。Antigravity 按模型检查额度，可以设备用模型（比如 Gemini 用完就用 Claude）。 |
@@ -128,7 +129,7 @@ node bin/duet.js cage-plugin preview
 node bin/duet.js cage-plugin install --yes
 ```
 
-该主机插件（`kind: "host"`）严格绑定 Cage 传入的 `${PROJECT_DIR}` 与稳定项目身份，只接受经校验的相对子目录，默认只读，并在服务端强制防递归转派。同一授权项目内的不同窗口/会话可共享只读查看（`task_list`、`project_status` 以及读取完整结果正文的 `task_wait`，长等待返回前会复核项目授权）；而 `task_followup` 与 `task_cancel` 等修改操作需单独凭发起者 `control_token`（或宿主机终端）授权。修改全局模型、`task_apply`/`task_discard` 和信箱工具在第一阶段默认关闭。发往 Cage Claude 的 `isolate: true` 在第一阶段会明确拒绝（不会降级成 `allow_edits: true` 直接改原文件）。
+该主机插件（`kind: "host"`）只在调用方写明的项目里运行任务：该目录必须正由 Cage 共享，并且每次都核对[该项目的身份](#注意事项)。（Cage 传入的 `${PROJECT_DIR}` 是它窗口里选中的项目，不一定是当前对话所在的项目，所以 duet 不以它为准。）插件只接受经校验的相对子目录，默认只读，并在服务端强制防递归转派：duet 派出的 Claude 任务还在 Cage 里运行时，来自 Cage 的调用无论写哪个项目都不能再派活。同一授权项目（包括多目录项目的各个目录）内的不同窗口/会话可共享只读查看（`task_list`、`project_status` 以及读取完整结果正文的 `task_wait`，长等待返回前会复核项目授权）；而 `task_followup` 与 `task_cancel` 等修改操作需在创建任务的那个目录里，单独凭发起者 `control_token` 授权（或在宿主机终端操作）。把同一个 token 传给 `ask_codex` / `ask_antigravity`，会接着用这个会话之前的对话；不传就新开一个。修改全局模型、`task_apply`/`task_discard` 和信箱工具在第一阶段默认关闭。发往 Cage Claude 的 `isolate: true` 在第一阶段会明确拒绝（不会降级成 `allow_edits: true` 直接改原文件）。
 
 4. 检查装好了没有：
 
@@ -177,7 +178,7 @@ node bin/duet.js update           # 更新：git pull、必要时 npm ci、insta
 
 | 工具 | 作用 |
 | --- | --- |
-| `ask_codex` / `ask_antigravity` / `ask_claude`（装了哪几个就有哪几个） | 把任务交给另一个 agent，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令；`allowed_paths` 限定能改哪些文件；`timeout_minutes` 改 60 分钟的时限 |
+| `ask_codex` / `ask_antigravity` / `ask_claude`（装了哪几个就有哪几个） | 把任务交给另一个 agent，立刻返回 `task_id`；默认只读，`allow_edits: true` 直接改项目，`isolate: true` 在独立 git 副本里改；`check` 指定做完后要跑的测试命令；`allowed_paths` 限定能改哪些文件；`timeout_minutes` 改 60 分钟的时限；`new_conversation: true` 不接着用项目里已有的对话，另开一个 |
 | `task_wait` | 等结果（每次最多 10 分钟）。更好的办法：在后台运行任务返回里的 `await` 命令，等待期间不花 token |
 | `task_followup` | 在同一个 Codex 线程 / Antigravity 会话里接着说，适合多轮讨论，会再跑一遍同样的 `check`；到轮数上限后要带上 `user_approval`（你同意继续的原话）才能接着说 |
 | `codex_models` / `antigravity_models` / `claude_models` | 列出那个 agent 能用的模型和思考等级，以及当前选择（`claude_models` 同时列出 Claude Code 和 Antigravity 里的 Claude 模型） |
@@ -192,6 +193,7 @@ node bin/duet.js update           # 更新：git pull、必要时 npm ci、insta
 ## 选模型和思考等级
 
 - **第一次派活**：不会直接开始，而是先列出对方能用的模型和思考等级，让你选（也可以选「default」，用对方自己的默认）。选完会记住，两个 App 和命令行共用这个选择。
+- **从 Cage 里派活**：每次都会先列出模型和思考等级问你，你选了才开始。选择只对这一次任务和它的追问有效，不会用到、也不会改动上面保存的选择。
 - **想换的时候**：直接说「换成 gpt-6.2-sol」「思考等级调到 high」「Antigravity 换成 Claude」，agent 会帮你改；之后的任务和正在进行的多轮讨论都用新的。
 - **只想这一次用别的**：说「这次用 xxx」，只影响这一个任务。
 - 选的模型或等级对方不支持时，会当场拒绝并列出可选项。
@@ -326,16 +328,18 @@ node bin/duet.js uninstall
 
 - 本机原生 Claude Code 也一样：给 Claude 的任务在后台用 `claude -p` 跑，在任务的文件夹里。
 - Claude Cage 模式（`claudeCode.runtime = cage`）：
-  - **宿主机 → Cage**：启动前只读调用 `cage agent call ...` 核验 `cwd` 属于已授权挂载的共享项目、核验账号可用性（区分手动可选与自动分配，拦截 `code_unlinked`），固定不可变的环境 / 项目 / 账号稳定 ID 后，用 `cage account run <accountId> -- ...` 启动（绝不自动共享目录，也不回落到本机 `claude`）。
+  - **宿主机 → Cage**：启动前只读调用 `cage agent call ...` 核验 `cwd` 属于已授权挂载的共享项目、核验账号可用性（区分手动可选与自动分配，拦截 `code_unlinked`），固定环境、项目身份和账号 ID 后，用 `cage account run <accountId> -- ...` 启动（绝不自动共享目录，也不回落到本机 `claude`）。
   - **Cage → 宿主机**：可选主机插件（`duet-host-bridge`，`kind: "host"`）在宿主机运行 `duet cage-mcp --project-dir ${PROJECT_DIR}`，服务端强校验相对子目录、默认只读、同项目共享查看、发起者独立 `control_token` 操作校验与防递归转派。
 - 两个 agent 之间只传两样东西：**交过去的要求**和**对方的最终回答**，发起方看不到对方的中间过程。想看过程，在对方 App 里点开那个对话；完整日志也留在 `~/.duet/jobs/<task_id>/`。duet 自己会读 Antigravity 对话里的审批请求，用来自动批准或拒绝。
 - 多轮讨论接着用对方的同一个对话（Codex 线程 / Antigravity 对话），上下文由对方自己保存。[能否在桌面端查看取决于运行方式。](#注意事项)
 - 项目按文件夹对应：任务的 `cwd` 落在对方 App 哪个项目的文件夹里，对话就放进哪个项目（取最内层的那个）；没有就新建一个，名字用文件夹名。
+- 在同一个文件夹里再次派给同一个 agent，会接着用两边在这里已有的对话。duet 会提醒对方文件可能已经改过；权限、`check` 和轮数都重新算。以下情况会新开对话：还没有对话、对话正忙、上一个任务没成功、对话已在 App 里删除，或者任务是隔离运行的。你自己用 `duet delegate` 发起的任务总是单独开对话。
 - 每边同时最多 4 个进行中的任务。
 
 ## 注意事项
 
-- **Claude Cage 第一阶段边界**：宿主机 → Cage 只在已授权挂载的共享项目里运行（不自动共享、拦截软链接越界），启动、追问和排队恢复均复核不可变环境 / 项目 / 账号稳定 ID，并区分自动分配与手动可选（`enabled: false` 可显式点名使用；`code_unlinked`、未知状态或标志冲突一律拒绝且零回退）。发往 Cage Claude 的 `isolate: true` 明确拒绝（不降级成直接改原文件）；Cage → 宿主机默认只读；在 `cage` / `off` 模式下屏蔽 Antigravity 的 Claude 模型。
+- **Claude Cage 第一阶段边界**：宿主机 → Cage 只在已授权挂载的共享项目里运行（不自动共享、拦截软链接越界），启动、追问和排队恢复均复核环境、项目身份和账号，并区分自动分配与手动可选（`enabled: false` 可显式点名使用；`code_unlinked`、未知状态或标志冲突一律拒绝且零回退）。发往 Cage Claude 的 `isolate: true` 明确拒绝（不降级成直接改原文件）；Cage → 宿主机默认只读；在 `cage` / `off` 模式下屏蔽 Antigravity 的 Claude 模型。
+- **duet 怎样认出 Cage 项目**：Cage 给出项目 ID 时，以 ID 为准。Cage 0.2.8 只给路径，所以 duet 记住共享目录本身（磁盘上的 inode 和创建时间，不是路径或名称的哈希），以及是否见过它被取消共享。遇到以下情况，旧任务和旧会话会被拒绝，需要新建任务或会话：目录被替换或变成链接；某次检查发现它已取消共享（之后重新共享也不恢复）；项目后来加入了别的目录（宿主机 → Cage 的追问）；两个项目同时包含它；Cage 挂载不了它；Cage 环境、账号或账号背后的登录身份变了。Cage 没给 ID、磁盘又不记录 inode 和创建时间时，duet 一律拒绝。**已知限制**：Cage 不给 ID 时，如果同一个目录在 duet 两次检查之间被取消共享又重新共享，duet 看不出来（Cage 任务启动、追问、排队结束，以及每次 Cage → 宿主机调用时，duet 都会一次检查全部共享目录；`duet status` 不算），旧任务会继续，但仍只限于这个目录。要补上这一点，需要 Cage 提供每次重新共享都会变化的 ID。
 - **原生 Claude Code 的会话不会自动出现在 Claude App 里**。duet 用无界面方式（`claude -p`）运行本机原生 Claude Code，这样的会话不会出现在 Claude 桌面 App 的列表里。每个原生结果都会给出打开它的命令：`claude --desktop --resume <编号>`（在 Claude App 里打开）或 `claude --resume <编号>`（在终端里打开）。前一个是 Claude Code 为此提供的办法，但还没有和 duet 一起实测过。（在 `cage` 模式下会话运行于 Cage 内，不会提示在本机运行 `claude --resume`。）
 - **Claude Code 只读任务用计划模式，改文件的任务用自动模式**，全程没人需要点批准：需要批准的操作一律拒绝。计划模式下 Claude Code 实际用的模型可能和你选的不一样，结果里会写明实际用了哪个。
 - **Antigravity App 要开着**：任务才会出现在 App 里。App 没开时，新任务改用 `agy` 命令行在后台跑（不在 App 里显示）；已经在 App 里的对话要接着聊，需要先打开 App。`duet status` 会显示 App 是否在运行。
@@ -352,7 +356,7 @@ node bin/duet.js uninstall
 
 | 路径 | 内容 |
 | --- | --- |
-| `~/.duet/hub.db` | 任务、信箱，以及你的选择（两边的模型、轮数上限） |
+| `~/.duet/hub.db` | 任务、信箱、你的选择（两边的模型、轮数上限），以及 duet 见过的 Cage 共享目录 |
 | `~/.duet/jobs/<task_id>/` | 每个任务的事件日志、改动的 diff；隔离任务的 git 副本也放在这里 |
 | `~/.duet/*-models.json` | 两边模型列表的缓存 |
 | `~/.duet/state.json` | duet 装了 / 同步了什么，以及你选择的 Claude 运行位置（卸载靠它） |

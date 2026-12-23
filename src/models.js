@@ -300,10 +300,10 @@ const hhmm = (ms) => { const d = new Date(ms); return `${String(d.getHours()).pa
 const quotaLeft = (q) => (!q ? '' : q.remaining > 0 ? ` — ${Math.round(q.remaining * 100)}% quota left` : ` — quota used up${q.resetsAt ? `, resets ${hhmm(q.resetsAt)}` : ''}`);
 
 /** The list an agent shows the user when they need to pick. */
-export function formatOptions(agent, { me } = {}) {
+export function formatOptions(agent, { me, saved = true } = {}) {
   if (agent === 'claude') return formatClaudeOptions(me || 'codex');
   const models = modelsFor(agent);
-  const lines = [`${pretty[agent]} models (current choice: ${describeChoice(agent)}):`];
+  const lines = [`${pretty[agent]} models${saved ? ` (current choice: ${describeChoice(agent)})` : ''}:`];
   if (!models?.length) {
     lines.push(`  (could not read the model list${lastListError ? ` (${lastListError})` : ''}. Ask again in a minute; the user can also name a model, e.g. "gpt-6.2-sol", or choose "default")`);
   } else if (agent === 'codex') {

@@ -4,13 +4,15 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { realpathNative } from './paths.js';
+import { realpathNative, IS_WIN } from './paths.js';
 
 const MAX_BUF = 64 * 1024 * 1024;
 
 function git(cwd, args, { allowExit1 = false } = {}) {
   try {
-    return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_BUF });
+    // Windows: worktrees lie deeper than the project, so paths may pass 260 characters; and the
+    // background runner has no console, so without windowsHide every git call would open one.
+    return execFileSync('git', [...(IS_WIN ? ['-c', 'core.longpaths=true'] : []), '-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: MAX_BUF, windowsHide: true });
   } catch (e) {
     // `git diff --no-index` exits 1 when the files differ; that is a result, not an error.
     if (allowExit1 && e.status === 1) return e.stdout;

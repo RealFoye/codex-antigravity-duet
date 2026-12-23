@@ -149,6 +149,7 @@ export async function main(argv) {
         try { answer = await mcp.callTool(me, input.name, input.arguments); } catch (e) { answer = { content: [{ type: 'text', text: e.message }], isError: true }; }
       }
       await new Promise((r) => process.stdout.write(`${JSON.stringify(answer)}\n`, r));
+      await (await import('./tasks.js')).stopsSent();
       process.exit(0);
     }
 

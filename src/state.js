@@ -1,7 +1,7 @@
 // What duet has installed or synced, so every write can be regenerated and undone.
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir } from './paths.js';
+import { paths, ensureDir, replacePath } from './paths.js';
 
 export const CLAUDE_RUNTIMES = ['native', 'cage', 'off'];
 
@@ -91,5 +91,5 @@ export function saveState(s) {
   delete copy._corrupt;
   ensureDir(path.dirname(paths.stateFile));
   fs.writeFileSync(paths.stateFile + '.tmp', JSON.stringify(copy, null, 2) + '\n');
-  fs.renameSync(paths.stateFile + '.tmp', paths.stateFile);
+  replacePath(paths.stateFile + '.tmp', paths.stateFile);
 }

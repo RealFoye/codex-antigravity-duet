@@ -84,8 +84,10 @@ test('switching applies to later tasks and to follow-ups in the same session', a
 test('"default" means the tool\'s own default model and level', async () => {
   await ag.callTool({ name: 'set_codex_model', arguments: { model: 'default' } });
   assert.match(textOf(await ag.callTool({ name: 'codex_models', arguments: {} })), /current choice: default \(gpt-other, thinking xhigh\)/);
-  const r = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'x', cwd: WORK, wait_seconds: 20 } });
+  const r = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'x', cwd: WORK, new_conversation: true, wait_seconds: 20 } });
   assert.match(textOf(r), /model=default effort=default/, 'nothing passed: Codex uses its config');
+  const again = await ag.callTool({ name: 'ask_codex', arguments: { prompt: 'x', cwd: WORK, wait_seconds: 20 } });
+  assert.match(textOf(again), /resume=(?!no)\S+ model=gpt-other effort=xhigh/, 'an old thread may keep its last model, so the config\'s is named');
 });
 
 test('unknown models and thinking levels are rejected with the valid options', async () => {

@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import crypto from 'node:crypto';
 import { z } from 'zod';
 import { hub, AGENTS, TERMINAL } from './hub.js';
-import { delegate, followUp, waitFor, cancel, refresh, describe, applyTask, discardTask, maxRounds, awaitCommand, MAX_WAIT_SECONDS } from './tasks.js';
+import { ask, followUp, waitFor, cancel, refresh, describe, applyTask, discardTask, maxRounds, awaitCommand, MAX_WAIT_SECONDS } from './tasks.js';
 import { PRETTY as pretty, SESSION_WORD, peersOf, installedAgents } from './agents.js';
 import { resolveClaudePolicy, antigravityClaudeAllowed } from './claude-policy.js';
 import { quotaStopPct } from './usage.js';
@@ -39,6 +39,8 @@ function instructions(me, peers) {
     '- Write the prompt as a brief (the other agent cannot see your conversation): the user\'s request in their own words; the goal; what not to touch; how it will be checked (acceptance criteria); and facts you have confirmed (no guesses). One main goal per task.',
     '- check: when there is a command that shows whether the work is right (npm test, pytest, cargo test, go test …), pass it as check. duet runs it after the work is done, in Codex\'s sandbox, and adds PASSED/FAILED and the output to the result, so you review with evidence, not just the other agent\'s word.',
     '- task_followup: continue the same session (the other agent keeps its context), e.g. to discuss or challenge its answer over several rounds.',
+    '- cwd: always the folder of the project this conversation is about. The other agent works there, in its app\'s project for that folder (added if missing).',
+    '- One conversation per project: a later ask_ task to the same agent with the same cwd goes on in the conversation it already has there, also when you did other work in between. It starts a new one only if there is none, it is busy, or its last task failed. Pass new_conversation: true when the user wants a fresh one or an independent opinion.',
     `- Models: the first time, ${askTool(peers[0])}${peers.length > 1 ? ' (or any ask_ tool)' : ''} does not start; it lists that agent's models and thinking levels${peers.includes('antigravity') || (peers.includes('claude') && me === 'codex' && agClaudeOk) ? ', with how much quota each Antigravity model has left' : ''}. Show them to the user, let the user choose, save the choice with the set_<agent>_model tool, then ask again. When the user later wants another model or thinking level ("换成…", "思考等级调高"), call set_<agent>_model; <agent>_models shows the options.`,
     '- Review loops ("let it write, you review"): call the ask_ tool with isolate: true. The other agent works in a separate git worktree and the result includes the diff. Review it; if it is not good, task_followup with what to change (same worktree, same session); when it is good, task_apply brings it into the project; task_discard drops it.',
     `- Round limit: one conversation (a task and its follow-ups) may have ${maxRounds()} rounds. Then duet refuses further task_followup: stop, tell the user where things stand and why it has not converged, and ask whether to keep going. Only if the user says so, call task_followup with user_approval set to their words. Never start a new task to get around the limit.`,
@@ -235,7 +237,7 @@ function registerPeerTools(server, me, peer, readOnly) {
 
   server.registerTool(askTool(peer), {
     title: `Ask ${pretty[peer]} to do something`,
-    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background, in its own session, and returns a task_id right away. Then call task_wait for the result, and task_followup to keep discussing in the same session.${peer === 'claude' ? claudeDesc : ` The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`}`,
+    description: `Use whenever the user wants ${pretty[peer]} involved (让 ${pretty[peer]}…, 交给 ${pretty[peer]}, 问问 ${pretty[peer]}): reviews, second opinions, parallel work. Starts the task in ${pretty[peer]} in the background and returns a task_id right away. It goes on in the session ${pretty[peer]} already has with you for this project, or starts one. Then call task_wait for the result, and task_followup to keep discussing it.${peer === 'claude' ? claudeDesc : ` The session also shows up in the ${pretty[peer]} app, in the project of cwd, where the user can open it.`}`,
     inputSchema: {
       prompt: z.string().describe(`A brief for ${pretty[peer]}, which cannot see your conversation: the user's request in their own words, the goal, what not to touch, the acceptance criteria, and facts you have confirmed (no guesses).`),
       cwd: z.string().optional().describe(`Absolute path of the user's project folder to work in (not your own scratch folder, unless the files are only there). The session is placed in the ${pretty[peer]} app's project for this folder (created if missing).`),
@@ -247,6 +249,7 @@ function registerPeerTools(server, me, peer, readOnly) {
       user_approval: approvalArg,
       resume_after_reset: resumeArg,
       title: z.string().optional().describe('Short title for the task list.'),
+      new_conversation: z.boolean().optional().describe(`Start a new session instead of going on in the one ${pretty[peer]} already has with you for this folder. Only when the user asks for a fresh one, or for an independent opinion.`),
       model: z.string().optional().describe(`Only for a one-off override; normally omit it and the user's chosen ${pretty[peer]} model is used (see ${modelsTool(peer)}).`),
       effort: z.string().optional().describe('One-off thinking level override; normally omit it.'),
       wait_seconds: z.number().int().min(0).max(MAX_WAIT_SECONDS).optional().describe('Wait this long for the result before returning (default 0).'),
@@ -282,7 +285,7 @@ function registerPeerTools(server, me, peer, readOnly) {
     }
     const to = route === 'antigravity' ? 'antigravity' : peer;
     const model = route === 'antigravity' ? (a.model || getChoice('claude')?.model) : a.model;
-    const task = await delegate({ from: me, to, as: peer === 'claude' && to !== 'claude' ? 'claude' : undefined, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model, effort: a.effort ?? (route === 'antigravity' ? getChoice('claude')?.effort : undefined), check: a.check, allowed_paths: a.allowed_paths, timeout_minutes: a.timeout_minutes, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
+    const task = await ask({ new_conversation: a.new_conversation, from: me, to, as: peer === 'claude' && to !== 'claude' ? 'claude' : undefined, prompt: a.prompt, cwd: a.cwd, title: a.title, allow_edits: a.allow_edits, isolate: a.isolate, model, effort: a.effort ?? (route === 'antigravity' ? getChoice('claude')?.effort : undefined), check: a.check, allowed_paths: a.allowed_paths, timeout_minutes: a.timeout_minutes, user_approval: a.user_approval, resume_after_reset: a.resume_after_reset });
     const done = a.wait_seconds ? await waitWithProgress(task.id, a.wait_seconds, extra) : task;
     return afterWait(done, a.wait_seconds);
   }));

@@ -11,6 +11,18 @@ export function jobDir(taskId) {
   return ensureDir(path.join(paths.jobsDir, taskId));
 }
 
+/** The text an agent gets for a task that goes on in an earlier conversation. */
+export function promptText(task) {
+  if (!task.meta?.reuses) return task.prompt;
+  return `[duet] A new request in this conversation; the earlier ones are finished. Files may have changed since then, so read them again instead of relying on what you saw before.\n\n${task.prompt}`;
+}
+
+/** The conversation a new request was to go on in is gone (deleted in the app, say): begin a new one. */
+export function startOver(task) {
+  const { session_id: gone, ...options } = task.options;
+  return hub().updateTask(task.id, { options, parent_id: null, meta: { reuses: null, conversation_gone: gone } });
+}
+
 /** Where the agent works: its isolated worktree, the task's folder, or an empty scratch folder. */
 export function workDir(task) {
   const wt = task.meta?.worktree;

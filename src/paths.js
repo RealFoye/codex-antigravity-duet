@@ -137,6 +137,25 @@ export function execCmd(bin, args = [], options = {}) {
   return execFileP(r.cmd, r.args, { ...r.opts, ...options });
 }
 
+/** A folder as Git Bash writes it (/c/Users/me), as a Windows path; anything else, and any path elsewhere, stays as it is. */
+export function hostPath(p, platform = process.platform) {
+  if (platform !== 'win32' || typeof p !== 'string') return p;
+  return p.replace(/^\/([a-z])(?=\/|$)/i, (_, drive) => `${drive.toUpperCase()}:`).replace(/^([A-Z]:)$/, '$1/');
+}
+
+/**
+ * Put the finished file or folder `tmp` in the place of `dest`. Windows refuses that for a moment
+ * while another program (an app reading its config, a virus scanner) has it open, so try again there.
+ */
+export function replacePath(tmp, dest, { platform = process.platform, rename = fs.renameSync } = {}) {
+  for (let wait = 10; ; wait *= 2) {
+    try { rename(tmp, dest); return; } catch (e) {
+      if (platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || wait > 640) throw e;
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+  }
+}
+
 /** Terminate a process (and on Windows its entire child tree). */
 export function stopProcessTree(pid, { forceAfterMs = 1500 } = {}) {
   if (!pid) return;

@@ -30,14 +30,14 @@ function withTimeout(promise, ms, what) {
   ]).finally(() => clearTimeout(timer));
 }
 
-/** Start an MCP server the way an app would and return its tool names. */
+/** Start an MCP server the way an app would and return its tools. */
 async function toolsOf({ command, args = [], env = {} }) {
   const transport = new StdioClientTransport({ command, args, env: { ...process.env, ...env }, stderr: 'pipe' });
   const client = new Client({ name: 'duet-verify', version: '0' });
   try {
     await withTimeout(client.connect(transport), 30000, 'starting the MCP server');
     const { tools } = await withTimeout(client.listTools(), 15000, 'listing tools');
-    return tools.map((t) => t.name);
+    return tools;
   } finally {
     await client.close().catch(() => {});
   }
@@ -49,8 +49,8 @@ const short = (p) => {
   return p.startsWith(h) ? `~${p.slice(h.length)}` : p;
 };
 
-/** Check one side's MCP server definition: the script exists, it starts, it offers every configured ask_<peer>. */
-async function checkServer(label, def, wanted, forbidden = []) {
+/** Check one side's MCP server definition: the script exists, it starts, it offers every configured ask_<peer>. `refused(tool)`: the word the app would refuse it for. */
+async function checkServer(label, def, wanted, forbidden = [], refused = () => null) {
   if (!def?.command) return { status: 'fail', name: label, detail: 'no duet MCP server is configured', fix: REINSTALL };
   const script = scriptOf(def.args);
   if (script && !fs.existsSync(script)) {
@@ -60,11 +60,14 @@ async function checkServer(label, def, wanted, forbidden = []) {
     return { status: 'fail', name: label, detail: `its Node.js (${short(def.command)}) does not exist any more`, fix: REINSTALL };
   }
   try {
-    const tools = await toolsOf(def);
+    const offered = await toolsOf(def);
+    const tools = offered.map((t) => t.name);
     const missing = wanted.find((tool) => !tools.includes(tool));
     if (missing) return { status: 'fail', name: label, detail: `it started but does not offer ${missing} (tools: ${tools.join(', ')})`, fix: REINSTALL };
     const leaked = forbidden.find((tool) => tools.includes(tool));
     if (leaked) return { status: 'fail', name: label, detail: `it unexpectedly exposes forbidden tool "${leaked}" (tools: ${tools.join(', ')})`, fix: REINSTALL };
+    const worded = offered.find(refused);
+    if (worded) return { status: 'fail', name: label, detail: `Cage would refuse to load it: the tool ${worded.name} mentions "${refused(worded)}"`, fix: 'update duet: node bin/duet.js update' };
     return { status: 'ok', name: label, detail: `starts and offers ${wanted[0]} and ${tools.length - 1} more tools` };
   } catch (e) {
     return { status: 'fail', name: label, detail: `it does not start: ${e.message.split('\n')[0]}`, fix: `run "${def.command} ${(def.args || []).join(' ')}" to see the error` };
@@ -181,7 +184,7 @@ export async function runChecks() {
   } else if (state.bridge.claude) {
     if (policy.effectiveRuntime === 'cage') {
       const { inspectCage } = await import('./cage.js');
-      const { inspectCagePlugin } = await import('./cage-plugin.js');
+      const { inspectCagePlugin, reservedWord } = await import('./cage-plugin.js');
       const profile = policy.cage?.profile || null;
       add({ status: 'ok', name: 'Claude Code: runtime', detail: `Cage (isolated Linux environment${policy.cage?.account ? `, account: ${policy.cage.account}` : ''})` });
       const cage = inspectCage({ profile });
@@ -205,7 +208,7 @@ export async function runChecks() {
           const cmd = srv.command.map((a) => (a === '${PROJECT_DIR}' ? probeDir : a));
           const def = { command: cmd[0], args: cmd.slice(1) };
           const forbiddenCage = ['ask_claude', 'set_codex_model', 'set_antigravity_model', 'set_claude_model', 'task_apply', 'task_discard', 'send_message', 'read_inbox', 'bridge_status'];
-          add(await checkServer('Claude Code: Cage host plugin', def, wanted('claude'), forbiddenCage));
+          add(await checkServer('Claude Code: Cage host plugin', def, wanted('claude'), forbiddenCage, reservedWord));
         } finally {
           fs.rmSync(probeDir, { recursive: true, force: true });
         }

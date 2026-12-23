@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse } from 'smol-toml';
-import { paths, ensureDir } from './paths.js';
+import { paths, ensureDir, replacePath } from './paths.js';
 
 const BEGIN = '# >>> duet managed block (edit with `duet install` / `duet sync`; remove with `duet uninstall`) >>>';
 const END = '# <<< duet managed block <<<';
@@ -121,7 +121,7 @@ export function writeManagedServers(servers, previouslyManaged = [], file = path
   const saved = backup(file);
   ensureDir(path.dirname(file));
   fs.writeFileSync(file + '.duet-tmp', text);
-  fs.renameSync(file + '.duet-tmp', file);
+  replacePath(file + '.duet-tmp', file);
   return { backup: saved };
 }
 
@@ -138,7 +138,7 @@ export function removeMarkedBlock(begin, end, file = paths.codexConfig) {
   parse(text);
   const saved = backup(file);
   fs.writeFileSync(file + '.duet-tmp', text);
-  fs.renameSync(file + '.duet-tmp', file);
+  replacePath(file + '.duet-tmp', file);
   return { backup: saved };
 }
 

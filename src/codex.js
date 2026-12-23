@@ -4,12 +4,12 @@
 // without app-server.
 import fs from 'node:fs';
 import path from 'node:path';
-import { codexBin } from './paths.js';
-import { codexCatalog } from './models.js';
+import { codexBin, stopProcessTree } from './paths.js';
+import { codexCatalog, codexModels } from './models.js';
 import { hub } from './hub.js';
 import { readCodexConfig } from './codex-config.js';
 import { AppServer, ensureCodexProject } from './codex-appserver.js';
-import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules } from './runner.js';
+import { jobDir, workDir, delegatedEnv, runJsonl, tail, beginChanges, finishChanges, watchdog, stoppedError, questionNote, workerRules, promptText, startOver } from './runner.js';
 import { fromCodex, codexTurnUsage, saveCodexQuota, saveCodexBlocked, limitTracker, quotaStopPct, when } from './usage.js';
 import { checkTask } from './check.js';
 
@@ -30,7 +30,7 @@ function instructions(task) {
 }
 
 function frame(task) {
-  return [instructions(task), '', task.prompt].join('\n');
+  return [instructions(task), '', promptText(task)].join('\n');
 }
 
 /** The thread's name in the Codex app: who asked, and what. */
@@ -47,7 +47,17 @@ export function pickModel(task) {
   const catalog = codexCatalog();
   if (!catalog?.length) return undefined; // can't tell; let codex use its default
   const def = readCodexConfig().data?.model;
-  return def && catalog.includes(def) ? undefined : catalog[0];
+  if (!def || !catalog.includes(def)) return catalog[0];
+  // A resumed thread may keep the model of its last request, so name the default for a new one.
+  return task.meta?.reuses ? def : undefined;
+}
+
+/** The thinking level for a run; undefined leaves it to Codex. As with the model, a new request in an old thread names the default. */
+function pickEffort(task, model) {
+  if (task.options?.effort || !task.meta?.reuses) return task.options?.effort;
+  const m = codexModels()?.find((x) => x.slug === model);
+  const configured = readCodexConfig().data?.model_reasoning_effort;
+  return (configured && (!m?.efforts?.length || m.efforts.includes(configured)) ? configured : m?.defaultEffort) || undefined;
 }
 
 /** A delegated Codex run must not hand work back through the bridge. */
@@ -167,9 +177,16 @@ async function runCodexAppServer(task) {
     const config = bridgeInstalled() ? { mcp_servers: { duet: { enabled: false } } } : {};
     const common = { cwd, sandbox, approvalPolicy: 'never', config, developerInstructions: instructions(task), ...(model ? { model } : {}) };
     if (threadId) {
-      await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
-      h.updateTask(taskId, { external_id: threadId });
-    } else {
+      try {
+        await server.request('thread/resume', { ...common, threadId, excludeTurns: true });
+        h.updateTask(taskId, { external_id: threadId });
+      } catch (e) {
+        if (!task.meta.reuses) throw e; // a follow-up only makes sense in its own thread
+        task = startOver(task);
+        threadId = null;
+      }
+    }
+    if (!threadId) {
       // Put the thread in the Codex app project of the task's folder (the original
       // folder for isolated tasks, whose worktree lives elsewhere).
       const project = task.cwd ? await ensureCodexProject(server, task.cwd) : null;
@@ -178,10 +195,11 @@ async function runCodexAppServer(task) {
       h.updateTask(taskId, { external_id: threadId, meta: { codex_project: project } });
       try { await server.request('thread/name/set', { threadId, name: threadName(task) }, 15000); } catch { /* cosmetic */ }
     }
+    const effort = pickEffort(task, model);
     const r = await server.request('turn/start', {
       threadId,
-      input: [{ type: 'text', text: task.prompt }],
-      ...(opts.effort ? { effort: opts.effort } : {}),
+      input: [{ type: 'text', text: promptText(task) }],
+      ...(effort ? { effort } : {}),
     });
     turnId = r.turn?.id || null;
     if (turnId) h.updateTask(taskId, { meta: { turn_id: turnId } });
@@ -241,7 +259,8 @@ export function buildCodexArgs(task, lastFile, model = task.options?.model) {
   const sandbox = opts.allow_edits ? 'workspace-write' : 'read-only';
   const common = ['--json', '--skip-git-repo-check', '-o', lastFile];
   if (model) common.push('-m', model);
-  if (opts.effort) common.push('-c', `model_reasoning_effort="${opts.effort}"`);
+  const effort = pickEffort(task, model);
+  if (effort) common.push('-c', `model_reasoning_effort="${effort}"`);
   // Only override when the entry exists; a bare override would be an invalid server entry.
   if (bridgeInstalled()) common.push('-c', 'mcp_servers.duet.enabled=false');
   if (opts.session_id) {
@@ -264,11 +283,11 @@ async function runCodexExec(task) {
   let steps = 0;
   let usage = null;
   let childPid = null;
-  const watch = watchdog(task, () => { try { process.kill(childPid, 'SIGTERM'); } catch { /* gone */ } });
+  const watch = watchdog(task, () => stopProcessTree(childPid, { forceAfterMs: 0 }));
   const { code, stderr, spawnError } = await runJsonl(codexBin(), buildCodexArgs(task, lastFile, model), {
     cwd: workDir(task),
     env: delegatedEnv(task),
-    input: isFollowUp ? task.prompt : frame(task),
+    input: isFollowUp && !task.meta.reuses ? task.prompt : frame(task),
     eventsFile: path.join(dir, 'events.jsonl'),
     onSpawn: (pid) => { childPid = pid; h.updateTask(taskId, { meta: { child_pid: pid, runner_pid: process.pid, model: model || 'default', bin: codexBin(), backend: 'exec' } }); },
     onEvent: (ev) => {

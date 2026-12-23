@@ -5,7 +5,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir, pathInside, samePath, execCmdSync } from './paths.js';
+import { paths, ensureDir, pathInside, samePath, execCmdSync, replacePath } from './paths.js';
+import { currentProject, isRecognizable, projectMismatch } from './cage-binding.js';
 import { cageBinPath, cageExists, resolveClaudePolicy } from './claude-policy.js';
 import { hub } from './hub.js';
 import { isAlive } from './runner.js';
@@ -55,6 +56,9 @@ function runCageReadOnly(bin, args, { profile = null, timeoutMs = 10000 } = {}) 
   }
 }
 
+/** Cage's error is an object ({ code, message }); older and simpler answers use a string. */
+const errorText = (e, prefer = 'message') => (e && typeof e === 'object' ? e[prefer] || e.code || null : e || null);
+
 function tryJson(text) {
   const s = String(text || '').trim();
   if (!s) return null;
@@ -77,55 +81,114 @@ export function cageVersion(profile = null) {
   return m ? m[0] : (line || null);
 }
 
-/** Normalize authorized shared project entries from Cage JSON payloads. */
-function extractProjects(...sources) {
-  const out = [];
-  const seen = new Set();
-  const pushProject = (entry) => {
-    if (!entry) return;
-    if (typeof entry === 'string') {
-      const root = realpath(entry);
-      const key = `${root}|`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push({ id: null, name: path.basename(root), root, roots: [root], mounted: true });
-      return;
-    }
-    if (typeof entry !== 'object') return;
-    if (entry.revoked || entry.removed || entry.shared === false || entry.authorized === false) return;
-    const rawRoots = [];
-    if (Array.isArray(entry.folders)) rawRoots.push(...entry.folders);
-    if (Array.isArray(entry.roots)) rawRoots.push(...entry.roots);
-    for (const k of ['host_path', 'hostPath', 'path', 'workspace', 'dir', 'directory']) {
-      if (typeof entry[k] === 'string' && path.isAbsolute(entry[k].trim())) rawRoots.push(entry[k].trim());
-    }
-    const roots = [];
-    for (const r of rawRoots) {
-      if (typeof r !== 'string' || !path.isAbsolute(r)) continue;
-      const real = realpath(r);
-      if (!roots.includes(real)) roots.push(real);
-    }
-    if (!roots.length) return;
-    const primary = roots[0];
-    const id = entry.id || entry.project_id || entry.workspace_id || (typeof entry.workspace === 'string' && !path.isAbsolute(entry.workspace) ? entry.workspace : null);
-    const key = `${primary}|${id || ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push({
-      id: id ? String(id) : null,
-      name: entry.name || path.basename(primary),
-      root: primary,
-      roots,
-      mounted: entry.mounted !== false,
-    });
+/** The absolute paths among `values`. */
+const absolutePaths = (values) => values.filter((v) => typeof v === 'string' && path.isAbsolute(v.trim())).map((v) => path.resolve(v.trim()));
+
+/**
+ * Whether a shared path is now a link, or lies below one. Cage shares physical paths, so such a
+ * path was replaced after it was shared. Cage no longer counts the target as shared, and would
+ * share it by itself if a task were started there.
+ */
+function isRelinked(dir) {
+  try { return fs.realpathSync(dir) !== dir; } catch { return false; }
+}
+
+/** One project entry (an object from `projects` or `project_groups`), or null if it is unusable. */
+function readProject(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const lists = [entry.folders, entry.roots].filter(Array.isArray).flat();
+  const singles = ['host_path', 'hostPath', 'path', 'dir', 'directory'].map((k) => entry[k]);
+  const roots = [...new Set(absolutePaths([entry.workspace, ...lists, ...singles]))];
+  if (!roots.length) return null;
+  const rawId = entry.id || entry.project_id || entry.workspace_id
+    || (typeof entry.workspace === 'string' && !path.isAbsolute(entry.workspace) ? entry.workspace : null);
+  return {
+    // A path says where a project is, not which one it is.
+    id: rawId && !path.isAbsolute(String(rawId)) ? String(rawId) : null,
+    name: entry.name || null,
+    roots,
+    mounted: entry.mounted === undefined ? null : entry.mounted !== false,
+    revoked: Boolean(entry.revoked || entry.removed || entry.shared === false || entry.authorized === false),
   };
-  for (const src of sources) {
-    if (!src || typeof src !== 'object') continue;
-    for (const key of ['projects', 'shared_projects', 'sharedProjects', 'authorized_projects', 'workspaces']) {
-      if (Array.isArray(src[key])) src[key].forEach(pushProject);
+}
+
+/**
+ * The shared projects in one Cage answer, or null if it does not list any kind of projects.
+ * Cage 0.2.8 lists the shared folders as plain paths in `projects`, and says in `project_groups`
+ * which of them form one project. Other shapes list objects, with or without an ID.
+ */
+function listProjects(src, { running }) {
+  if (!src || typeof src !== 'object') return null;
+  const lists = ['projects', 'shared_projects', 'sharedProjects', 'authorized_projects', 'workspaces'].map((k) => src[k]).filter(Array.isArray);
+  const groups = Array.isArray(src.project_groups) ? src.project_groups : null;
+  if (!lists.length && !groups) return null;
+
+  const entries = lists.flat();
+  const objects = entries.map(readProject).filter(Boolean);
+  const active = objects.filter((p) => !p.revoked);
+  const activeRoots = new Set(active.flatMap((p) => p.roots));
+  const revoked = new Set(objects.filter((p) => p.revoked).flatMap((p) => p.roots).filter((r) => !activeRoots.has(r)));
+  const single = absolutePaths(entries).filter((r) => !revoked.has(r)).map((r) => ({ id: null, name: null, roots: [r], mounted: null }));
+  // A group only ties shared folders together; it does not share anything by itself.
+  const shared = lists.length ? new Set([...activeRoots, ...single.flatMap((p) => p.roots)]) : null;
+  const grouped = (groups || []).map(readProject).filter((p) => p && !p.revoked)
+    .map((p) => ({ ...p, roots: p.roots.filter((r) => !shared || shared.has(r)) }))
+    .filter((p) => p.roots.length);
+
+  const failed = new Set(absolutePaths((Array.isArray(src.project_errors) ? src.project_errors : []).map((e) => e?.path)));
+  const out = [];
+  for (const p of [...grouped, ...active, ...single]) {
+    const same = out.find((o) => samePath(o.roots[0], p.roots[0]) && (!o.id || !p.id || o.id === p.id));
+    if (same) {
+      same.id ||= p.id;
+      same.name ||= p.name;
+      same.mounted ??= p.mounted;
+      for (const r of p.roots) if (!same.roots.includes(r)) same.roots.push(r);
+      continue;
     }
+    // A plain folder that a group already contains is not a project of its own. Anything else that
+    // claims the same folder stays in the list, so that matching finds it ambiguous.
+    const plain = !grouped.includes(p) && !p.id && p.roots.length === 1;
+    if (!plain || !out.some((o) => o.roots.includes(p.roots[0]))) out.push({ ...p, roots: [...p.roots] });
   }
-  return out;
+  return out.map((p) => {
+    const usable = p.roots.filter((r) => !isRelinked(r));
+    return {
+      id: p.id,
+      name: p.name || path.basename(p.roots[0]),
+      // The project's main folder. Without it, none of the project's folders can be used.
+      root: usable.includes(p.roots[0]) ? realpath(p.roots[0]) : null,
+      roots: usable.includes(p.roots[0]) ? usable.map(realpath) : [],
+      relinked: p.roots.filter((r) => !usable.includes(r)),
+      // Without a word about mounts, a project is mounted if the environment runs and Cage reports no error.
+      mounted: p.mounted ?? running,
+      failed: usable.filter((r) => failed.has(r)).map(realpath),
+    };
+  });
+}
+
+/**
+ * The shared projects from Cage's answers. The first answer that lists projects decides what is
+ * shared; a later one can only supply an ID that the first one lacks.
+ */
+function extractProjects(sources, { running }) {
+  const answers = sources.map((s) => listProjects(s, { running })).filter(Boolean);
+  const projects = answers[0] || [];
+  for (const extra of answers.slice(1).flat()) {
+    const p = extra.id && extra.root ? projects.find((o) => !o.id && samePath(o.root, extra.root)) : null;
+    if (p) p.id = extra.id;
+  }
+  return projects;
+}
+
+/**
+ * Tells one login from another under the same Cage account ID (Cage lets the user bind an
+ * account to a different login). A one-way digest: the email itself never leaves this function.
+ */
+function loginKey(id, a) {
+  const email = typeof a.email === 'string' ? a.email.trim().toLowerCase() : '';
+  if (!id || !email) return null;
+  return crypto.createHash('sha256').update(JSON.stringify(['duet-cage-login', id, email, String(a.organization || '').trim()])).digest('hex').slice(0, 24);
 }
 
 /**
@@ -206,6 +269,7 @@ export function extractAccounts(data) {
       manualSelectable,
       manualReason,
       isDefault,
+      loginKey: loginKey(id, a),
     });
   }
   return {
@@ -237,6 +301,7 @@ export function inspectCage({ profile = null } = {}) {
       networkPaused: false,
       networkError: null,
       projects: [],
+      projectsListed: false,
       accounts: [],
       defaultAccount: null,
       hostToolsEnabled: null,
@@ -268,6 +333,7 @@ export function inspectCage({ profile = null } = {}) {
       networkPaused: /network.*paused/i.test(txt),
       networkError: null,
       projects: [],
+      projectsListed: false,
       accounts: [],
       defaultAccount: null,
       hostToolsEnabled: null,
@@ -282,7 +348,7 @@ export function inspectCage({ profile = null } = {}) {
   const accountLocked = Boolean(
     stData.account_locked
     || stData.locked
-    || stJson.error === 'account_locked'
+    || errorText(stJson.error, 'code') === 'account_locked'
     || /account_locked/i.test(String(stJson.message || '')),
   );
   const running = Boolean(stData.vm_running ?? stData.running ?? stData.ready);
@@ -303,14 +369,16 @@ export function inspectCage({ profile = null } = {}) {
     accountsData = accJson?.data && typeof accJson.data === 'object' ? accJson.data : accJson;
   }
 
-  const projects = extractProjects(stData, settingsData);
+  const projects = extractProjects([stData, settingsData], { running });
+  // Only a real list can show that a folder is no longer shared (a locked or failing Cage sends none).
+  const projectsListed = !accountLocked && (Array.isArray(stData.projects) || Array.isArray(stData.project_groups));
   const { accounts, defaultAccount } = extractAccounts(accountsData);
   const hostToolsEnabled = settingsData?.host_tools ?? null;
   const hostPluginsDisabled = Boolean(settingsData?.host_plugins_off && String(settingsData.host_plugins_off).trim());
 
   let error = null;
   if (accountLocked) error = 'Claude Cage workbench is locked (account_locked). Unlock Cage first.';
-  else if (!running || !ready) error = stJson.error || stData.reason || 'Claude Cage environment is not running or not ready.';
+  else if (!running || !ready) error = errorText(stJson.error) || stData.reason || 'Claude Cage environment is not running or not ready.';
   else if (networkPaused || networkOpen === false || networkError) {
     error = networkError || (networkPaused ? 'Claude Cage external network is paused.' : 'Claude Cage external network is closed.');
   }
@@ -329,6 +397,7 @@ export function inspectCage({ profile = null } = {}) {
     networkPaused,
     networkError,
     projects,
+    projectsListed,
     accounts,
     defaultAccount,
     hostToolsEnabled,
@@ -337,26 +406,41 @@ export function inspectCage({ profile = null } = {}) {
   };
 }
 
-/** Find the deepest authorized shared project containing `realDir`, or null. */
+/**
+ * Find the authorized shared project containing `dir`, or null. As in Cage, the deepest shared
+ * folder decides. `ambiguous`: two different projects claim that same folder.
+ */
 export function matchAuthorizedProject(projects, dir) {
   if (!dir || !projects?.length) return null;
   const realDir = realpath(dir);
   let best = null;
   for (const p of projects) {
-    for (const root of p.roots || [p.root]) {
-      const realRoot = realpath(root);
-      if (inside(realDir, realRoot) && (!best || realRoot.length > best.root.length)) {
-        best = {
-          id: p.id || null,
-          name: p.name || path.basename(realRoot),
-          root: realRoot,
-          mounted: p.mounted !== false,
-          subdir: path.relative(realRoot, realDir).split(path.sep).join('/'),
-        };
+    for (const root of p.roots) {
+      if (!inside(realDir, root) || (best && root.length < best.root.length)) continue;
+      if (best && root.length === best.root.length) {
+        if (best.project !== p) best.ambiguous = true;
+      } else {
+        best = { project: p, root, ambiguous: false };
       }
     }
   }
-  return best;
+  if (!best) return null;
+  const p = best.project;
+  return {
+    id: p.id,
+    name: p.name,
+    root: best.root,
+    workspace: p.root,
+    roots: p.roots,
+    mounted: p.mounted && !p.failed.includes(best.root),
+    ambiguous: best.ambiguous,
+    subdir: path.relative(best.root, realDir).split(path.sep).join('/'),
+  };
+}
+
+/** The shared path containing `dir` that has been replaced by a link since it was shared, or null. */
+function relinkedShare(projects, dir) {
+  return projects.flatMap((p) => p.relinked).find((r) => dir === r || dir.startsWith(r + path.sep)) || null;
 }
 
 /** Check whether any Claude CLI args attempt to bypass the bound project directory. */
@@ -393,13 +477,15 @@ function findAccountBySelector(accounts, selector) {
  *
  * Binding rules:
  * - First run: may pick by name, number, or stable ID, then pins immutable identity
- *   (`envKey`, `configPath`, `projectId`, `projectRoot`, `accountId`).
- * - Follow-up / queued run (`expectedBinding`): MUST match immutable `envKey`, `projectId`,
- *   `projectRoot`, and stable `accountId`! Renaming the same `accountId` continues working;
- *   swapping to a different `accountId` with the same name, changing environment/profile, or
- *   rebinding the same path to a new `projectId` stops and instructs starting a new session.
+ *   (`envKey`, `configPath`, `projectId` or `projectDirectory`, `projectRoot`, `accountId`).
+ * - Launch / follow-up / queued run (`expectedBinding`): MUST match immutable `envKey`, the
+ *   project (see cage-binding.js), `projectRoot`, and stable `accountId`! Renaming the same
+ *   `accountId` continues working; swapping to a different `accountId` with the same name, binding
+ *   the account to another login, changing environment/profile, or rebinding the same path to
+ *   another project stops and instructs starting a new session.
+ * - `resuming`: the run continues an existing Claude session, so it cannot do without a binding.
  */
-export function preflightCageTask({ cwd, expectedBinding = null, policy = resolveClaudePolicy(), claudeArgs = [] } = {}) {
+export function preflightCageTask({ cwd, expectedBinding = null, resuming = false, policy = resolveClaudePolicy(), claudeArgs = [] } = {}) {
   if (policy.corrupt) {
     throw new Error(`Claude task paused: duet configuration is corrupted (${policy.corrupt}).`);
   }
@@ -409,10 +495,10 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
   assertNoUnauthorizedDirArgs(claudeArgs);
 
   const configuredProfile = policy.cage?.profile || null;
+  if ((expectedBinding || resuming) && !hasCageBinding(expectedBinding)) {
+    throw new Error('This earlier Cage task is missing immutable binding metadata (environment, project identity, or stable account ID). Start a new task instead; duet will not guess.');
+  }
   if (expectedBinding) {
-    if (!expectedBinding.envKey || !expectedBinding.projectRoot || !expectedBinding.projectId || !expectedBinding.accountId) {
-      throw new Error('This earlier Cage task is missing immutable binding metadata (environment, project ID, or stable account ID). Start a new task instead; duet will not guess.');
-    }
     if (configuredProfile && expectedBinding.configPath && !samePath(configuredProfile, expectedBinding.configPath)) {
       throw new Error(`Cannot continue task: duet's configured Cage environment changed (${configuredProfile} vs original ${expectedBinding.configPath}). Start a new session instead.`);
     }
@@ -450,14 +536,22 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
   }
   const realCwd = fs.realpathSync(resolved);
   const project = matchAuthorizedProject(info.projects, realCwd);
+  const current = currentProject(info, project);
   if (!project) {
+    const relinked = relinkedShare(info.projects, resolved);
+    if (relinked) {
+      throw new Error(`Directory "${resolved}" is not inside any authorized shared project in Claude Cage any more: "${relinked}" was shared as a folder and is now a link to "${realpath(relinked)}". Share the folder it points to in Cage first; Duet refuses to auto-share directories.`);
+    }
     throw new Error(`Directory "${resolved}"${realCwd !== resolved ? ` (resolves to "${realCwd}")` : ''} is not inside any authorized shared project in Claude Cage. Add and approve the project in Cage first; Duet refuses to auto-share directories or fall back to another project or native Claude.`);
   }
   if (!project.mounted) {
     throw new Error(`Shared project "${project.name}" (${project.root}) is not currently mounted in Claude Cage. Remount/restart Cage first.`);
   }
-  if (!project.id) {
-    throw new Error(`Authorized shared project "${project.name}" (${project.root}) is missing a stable project ID from Cage; refusing ambiguous binding.`);
+  if (project.ambiguous) {
+    throw new Error(`More than one shared project in Claude Cage claims "${project.root}"; refusing ambiguous binding. Keep the folder in one project only.`);
+  }
+  if (!isRecognizable(current)) {
+    throw new Error(`Cage reports no ID for the shared project "${project.name}" (${project.root}), and its disk does not provide a folder identity (inode and creation time) to recognize it by; refusing ambiguous binding.`);
   }
 
   // Validate account binding (manual selectability vs auto-allocation, plus immutable stable ID on continue).
@@ -465,8 +559,10 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
   let account = null;
 
   if (expectedBinding) {
-    if (!samePath(expectedBinding.projectRoot, project.root) || expectedBinding.projectId !== project.id) {
-      throw new Error(`Cannot continue task: the Cage project binding changed (original id="${expectedBinding.projectId}" at "${expectedBinding.projectRoot}", current id="${project.id}" at "${project.root}"). Start a new session instead.`);
+    const changed = projectMismatch(expectedBinding, current);
+    if (changed) {
+      const describeId = (id) => (id ? `id="${id}"` : 'no id');
+      throw new Error(`Cannot continue task: the Cage project binding changed: ${changed} (original ${describeId(expectedBinding.projectId)} at "${expectedBinding.projectRoot}", current ${describeId(project.id)} at "${project.root}"). Start a new session instead.`);
     }
 
     // Strict lookup by immutable stable account ID ONLY — never falls back to matching by mutable name.
@@ -482,6 +578,9 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
     }
     if (!account.manualSelectable) {
       throw new Error(`Cannot continue task: the original Cage account "${account.label}" (ID "${account.id}") is not usable for Claude Code (${account.manualReason}). Start a new session after fixing the account.`);
+    }
+    if (expectedBinding.accountLogin && expectedBinding.accountLogin !== account.loginKey) {
+      throw new Error(`Cannot continue task: the Cage account with stable ID "${account.id}" is no longer signed in as the same user. Start a new session instead.`);
     }
   } else if (configuredAccount) {
     account = findAccountBySelector(info.accounts, configuredAccount);
@@ -522,9 +621,12 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
     projectId: project.id,
     projectName: project.name,
     projectRoot: project.root,
+    projectRoots: project.roots,
+    projectDirectory: current.directory,
     realCwd,
     subdir: project.subdir,
     accountId: account.id,
+    accountLogin: account.loginKey,
     accountName: account.name,
     // Always invoke Cage by immutable stable account ID, never by mutable display name.
     accountSelector: account.id,
@@ -532,6 +634,16 @@ export function preflightCageTask({ cwd, expectedBinding = null, policy = resolv
     accountKey,
     quotaScope,
   };
+}
+
+/** Whether a stored binding names an environment, a project and an account. */
+export function hasCageBinding(b) {
+  return Boolean(b?.envKey && b.projectRoot && (b.projectId || b.projectDirectory) && b.accountId);
+}
+
+/** The part of a pre-flight result that is stored with the task (`meta.cage`). */
+export function bindingRecord({ bin, realCwd, ...stored }) {
+  return stored;
 }
 
 /**
@@ -560,12 +672,12 @@ export function buildCageClaudeLaunch(claudeArgs, binding) {
 
 // ---- active delegated Cage run registry (server-side anti-recursion) -------------------
 
-export function registerActiveCageRun(taskId, { projectRoot, projectId = null, envKey = null, pid = process.pid, accountId = null } = {}) {
+export function registerActiveCageRun(taskId, { projectRoot, projectRoots = null, projectId = null, envKey = null, pid = process.pid, accountId = null } = {}) {
   ensureDir(paths.cageActiveDir);
   const file = path.join(paths.cageActiveDir, `${taskId}.json`);
-  const payload = { taskId, projectRoot: projectRoot ? realpath(projectRoot) : null, projectId, envKey, pid, accountId, startedAt: new Date().toISOString() };
+  const payload = { taskId, projectRoot: projectRoot ? realpath(projectRoot) : null, projectRoots, projectId, envKey, pid, accountId, startedAt: new Date().toISOString() };
   fs.writeFileSync(file + '.tmp', JSON.stringify(payload));
-  fs.renameSync(file + '.tmp', file);
+  replacePath(file + '.tmp', file);
 }
 
 export function unregisterActiveCageRun(taskId) {
@@ -579,6 +691,8 @@ export function unregisterActiveCageRun(taskId) {
 export function activeCageRuns(projectRoot = null) {
   const target = projectRoot ? realpath(projectRoot) : null;
   const live = new Map();
+  // A run can reach every folder of its project, so it counts for each of them.
+  const covers = (run) => !target || !run.projectRoot || [run.projectRoot, ...(run.projectRoots || [])].some((r) => samePath(r, target));
 
   try {
     for (const f of fs.readdirSync(paths.cageActiveDir).filter((x) => x.endsWith('.json'))) {
@@ -589,9 +703,7 @@ export function activeCageRuns(projectRoot = null) {
         try { fs.rmSync(full, { force: true }); } catch { /* ignore */ }
         continue;
       }
-      if (!target || !d.projectRoot || samePath(d.projectRoot, target)) {
-        live.set(d.taskId, d);
-      }
+      if (covers(d)) live.set(d.taskId, d);
     }
   } catch { /* directory does not exist yet */ }
 
@@ -600,10 +712,8 @@ export function activeCageRuns(projectRoot = null) {
       if (t.meta?.backend !== 'cage') continue;
       const pid = t.meta.runner_pid;
       if (pid && !isAlive(pid)) continue;
-      const root = t.meta.cage?.projectRoot ? realpath(t.meta.cage.projectRoot) : null;
-      if (!target || !root || samePath(root, target)) {
-        if (!live.has(t.id)) live.set(t.id, { taskId: t.id, projectRoot: root, pid });
-      }
+      const run = { taskId: t.id, projectRoot: t.meta.cage?.projectRoot || null, projectRoots: t.meta.cage?.projectRoots || null, pid };
+      if (covers(run) && !live.has(t.id)) live.set(t.id, run);
     }
   } catch { /* hub unavailable */ }
 

@@ -248,6 +248,17 @@ test('cancel stops the conversation in the app', async () => {
   assert.equal(hubMod.hub().getTask(t.id).status, 'cancelled');
 });
 
+test('task_cancel stops the conversation in the app also when the runner cannot, as on Windows', async () => {
+  const t = await tasks.delegate({ from: 'codex', to: 'antigravity', cwd: REPO, prompt: 'SLOW CMD:ls;' });
+  let cur = t;
+  for (let i = 0; i < 40 && !cur.external_id; i++) { await new Promise((r) => setTimeout(r, 100)); cur = hubMod.hub().getTask(t.id); }
+  assert.ok(cur.external_id, 'the conversation started');
+  process.kill(cur.meta.runner_pid, 'SIGKILL'); // no signal handler runs, as when Windows ends a process
+  const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'bin', 'duet.js'), '_mcp-call', 'codex'], { input: JSON.stringify({ name: 'task_cancel', arguments: { task_id: t.id } }), encoding: 'utf8', timeout: 20000 });
+  assert.match(out, /CANCELLED/);
+  assert.equal((await appState()).convs[cur.external_id].cancelled, true);
+});
+
 test('without the app, tasks fall back to the agy CLI, and app conversations cannot be continued', async () => {
   const appTask = hubMod.hub().listTasks({ to: 'antigravity', status: 'done' }).find((x) => x.meta.backend === 'app');
   process.env.DUET_AG_DAEMON_DIR = path.join(HOME, 'no-app');

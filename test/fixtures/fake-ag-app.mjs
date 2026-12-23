@@ -151,6 +151,7 @@ const handlers = {
     return {};
   },
   // For the tests themselves.
+  FakeDelete: ({ cascadeId }) => { delete convs[cascadeId]; return {}; },
   FakeLog: () => ({ log, convs: Object.fromEntries(Object.entries(convs).map(([k, v]) => [k, { annotations: v.annotations, projectId: v.projectId, cancelled: Boolean(v.cancelled), messages: v.messages, denyReasons: v.denyReasons }])) }),
 };
 

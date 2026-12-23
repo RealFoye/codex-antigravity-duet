@@ -3,7 +3,7 @@ import path from 'node:path';
 import { hub, AGENTS, TERMINAL } from './hub.js';
 import fs from 'node:fs';
 import { startRunner, refreshRunnerTask, cancelRunnerTask, jobDir } from './runner.js';
-import { paths, nodeBin, CLI_PATH } from './paths.js';
+import { paths, nodeBin, CLI_PATH, samePath, hostPath, which } from './paths.js';
 import { agyInstalled, notInstalledMessage } from './agy.js';
 import { findApp, cancelInApp, conversationCallingDuet, appModels, resolveAppModel, quotaOf, modelsWithQuota, slugOfLabel } from './ag-app.js';
 import { getChoice, validate, resolveModel, agyModels } from './models.js';
@@ -117,12 +117,68 @@ async function antigravityQuota(model, effort, fallback) {
   return { used, fallback: fb, others };
 }
 
+const realpath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+
+/** Whether `task`'s conversation lives where a new task would run now. */
+function sameBackend(task) {
+  if (task.to_agent === 'claude') return (resolveClaudePolicy().effectiveRuntime === 'cage') === (task.meta.backend === 'cage');
+  if (task.to_agent === 'antigravity') return (process.env.DUET_AG_BACKEND !== 'cli' && Boolean(findApp())) === (task.meta.backend === 'app');
+  return true;
+}
+
+/**
+ * The last task of the conversation that a new request from `from` to `to` about `cwd` goes on in,
+ * or null for a new conversation. Only the latest one counts: if it is busy or did not end well, an
+ * older one is not taken up again, since the user may have left it for a fresh one.
+ * Tasks from Cage count only for the caller that holds their control token (`cage_origin`), and if
+ * `among` accepts them. Isolated tasks are left out: their conversation belongs to their worktree.
+ */
+function lastConversation({ from, to, as, cwd, cage_origin, among = () => true }) {
+  if (!cwd) return null;
+  const folder = realpath(cwd);
+  const holder = cage_origin?.controlTokenHash || null;
+  const latest = hub().listTasks({ from, to, limit: 500 }).find((t) => t.cwd && !t.meta.worktree && !t.options.isolate && samePath(realpath(t.cwd), folder)
+    && Boolean(t.meta.as_claude) === (as === 'claude')
+    && (t.meta.cage_origin?.controlTokenHash || null) === holder && among(t));
+  const task = latest && refresh(latest);
+  return task?.status === 'done' && task.external_id && sameBackend(task) ? task : null;
+}
+
+/** What `delegate` needs to go on in the conversation of `task`: the app, the agy CLI, Cage, native Claude, or Codex. */
+const sameConversation = (task) => ({
+  session_id: task.external_id,
+  parent_id: task.id,
+  ...(task.meta.backend || task.to_agent === 'antigravity' ? { backend: task.meta.backend || 'cli' } : {}),
+  ...(task.meta.as_claude ? { as: 'claude' } : {}),
+  ...(task.meta.cage ? { expected_cage: task.meta.cage } : {}),
+});
+
+/**
+ * Hand over a new request (the ask_ tools). It goes on in the conversation the two agents already
+ * have about this folder, so the other agent keeps its context and the user sees one conversation
+ * per project instead of one per request. It is still a request of its own: permissions, check and
+ * rounds start afresh. opts: as for `delegate`, plus { new_conversation, among }.
+ */
+export async function ask({ new_conversation, among, ...rest }) {
+  const opts = { ...rest, cwd: hostPath(rest.cwd) };
+  const prev = new_conversation || opts.isolate || !opts.prompt?.trim() ? null : lastConversation({ ...opts, among });
+  if (prev) {
+    try {
+      return await delegate({ ...opts, ...sameConversation(prev), reuses: prev.id });
+    } catch (e) {
+      if (!e.staleSession) throw e; // otherwise nothing was started: use a new conversation
+    }
+  }
+  return delegate(opts);
+}
+
 /**
  * Create a task for `to` and start it in the background.
- * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, check, user_approval, session_id, backend, parent_id, worktree, cage_origin, expected_cage }
+ * opts: { from, to, prompt, cwd, title, allow_edits, isolate, model, effort, check, user_approval, session_id, backend, parent_id, worktree, cage_origin, expected_cage, reuses }
  * isolate: work in a fresh git worktree of cwd, so nothing reaches the project until task_apply.
  */
-export async function delegate(opts) {
+export async function delegate(request) {
+  const opts = { ...request, cwd: hostPath(request.cwd) };
   const h = hub();
   const to = opts.to;
   if (process.env.DUET_DELEGATED === '1') throw new Error(NO_HAND_ON);
@@ -133,6 +189,7 @@ export async function delegate(opts) {
   const policy = resolveClaudePolicy();
   const agBackend = opts.backend || process.env.DUET_AG_BACKEND || 'auto';
   let cageBinding = null;
+  let cageRecord = null;
   let claudeQuotaScope = 'native';
 
   if (to === 'claude') {
@@ -154,11 +211,15 @@ export async function delegate(opts) {
         throw new Error('Isolated git worktrees (`isolate: true`) are not yet enabled for Cage Claude tasks: host worktree `.git` pointers are not valid inside the Cage Linux VM. Refusing to silently downgrade to `allow_edits: true` or share `~/.duet`. Use read-only mode, or run `isolate: true` against Codex/Antigravity on the host.');
       }
       const cageMod = await import('./cage.js');
-      cageBinding = cageMod.preflightCageTask({
-        cwd: opts.cwd,
-        expectedBinding: opts.session_id ? (opts.expected_cage || null) : null,
-        policy,
-      });
+      try {
+        cageBinding = cageMod.preflightCageTask({
+          cwd: opts.cwd,
+          expectedBinding: opts.session_id ? (opts.expected_cage || null) : null,
+          resuming: Boolean(opts.session_id),
+          policy,
+        });
+      } catch (e) { throw Object.assign(e, { staleSession: Boolean(opts.session_id) }); }
+      cageRecord = cageMod.bindingRecord(cageBinding);
       claudeQuotaScope = cageBinding.quotaScope;
     } else {
       if (opts.backend === 'cage') {
@@ -233,6 +294,7 @@ export async function delegate(opts) {
     const inApp = h.listTasks({ to: 'antigravity', status: 'running', limit: 20 }).filter((t) => t.meta.backend === 'app' && t.external_id);
     if (inApp.length && await conversationCallingDuet(inApp.map((t) => t.external_id))) throw new Error(NO_HAND_ON);
   }
+  if (opts.session_id) h.listTasks({ to, status: 'open', limit: 50 }).forEach(refresh); // a task whose runner died does not hold its conversation
   const isolated = Boolean(opts.isolate || opts.worktree);
   const resolvedBackend = to === 'claude' ? (cageBinding ? 'cage' : 'claude-code') : (opts.backend || undefined);
   let task = h.createTask({
@@ -261,6 +323,7 @@ export async function delegate(opts) {
   task = h.updateTask(task.id, { meta: {
     ...inherited,
     round: opts.round || 1,
+    ...(opts.reuses ? { reuses: opts.reuses } : {}),
     ...(opts.extra_rounds ? { extra_rounds: opts.extra_rounds } : {}),
     ...(opts.more_rounds ? { more_rounds: opts.more_rounds } : {}),
     ...((quotaStop || agStop || claudeStop) && approved ? { quota_override: { ...(quotaStop || claudeStop || { name: agStop.used.label }), waited: Boolean(startAt), user_said: approved.slice(0, 500) } } : {}),
@@ -268,24 +331,7 @@ export async function delegate(opts) {
     ...(opts.as === 'claude' ? { as_claude: true } : {}),
     ...(startAt ? { waiting_until: startAt } : {}),
     ...(resolvedBackend && to === 'claude' ? { backend: resolvedBackend, quota_scope: claudeQuotaScope } : {}),
-    ...(cageBinding ? {
-      cage: {
-        version: cageBinding.version,
-        profile: cageBinding.profile,
-        configPath: cageBinding.configPath,
-        envKey: cageBinding.envKey,
-        projectId: cageBinding.projectId,
-        projectName: cageBinding.projectName,
-        projectRoot: cageBinding.projectRoot,
-        subdir: cageBinding.subdir,
-        accountId: cageBinding.accountId,
-        accountName: cageBinding.accountName,
-        accountSelector: cageBinding.accountSelector,
-        accountLabel: cageBinding.accountLabel,
-        accountKey: cageBinding.accountKey,
-        quotaScope: cageBinding.quotaScope,
-      },
-    } : {}),
+    ...(cageRecord ? { cage: cageRecord } : {}),
     ...(opts.cage_origin ? { cage_origin: opts.cage_origin } : {}),
   } });
   if (isolated) {
@@ -325,8 +371,9 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
       if (prevBackend !== 'cage') {
         throw new Error(`Cannot follow up task ${taskId}: it ran in ${prevBackend || 'native host Claude Code (legacy)'}, which cannot be resumed inside Cage. Start a new task in Cage instead (you can pass project background via your prompt or ShiftNote).`);
       }
-      if (!prev.meta?.cage?.projectRoot || !prev.meta?.cage?.projectId || !prev.meta?.cage?.accountId || !prev.meta?.cage?.envKey) {
-        throw new Error(`Cannot follow up task ${taskId}: its Cage binding metadata (environment, project ID, or stable account ID) is missing. Start a new task in Cage instead.`);
+      const { hasCageBinding } = await import('./cage.js');
+      if (!hasCageBinding(prev.meta?.cage)) {
+        throw new Error(`Cannot follow up task ${taskId}: its Cage binding metadata (environment, project identity, or stable account ID) is missing. Start a new task in Cage instead.`);
       }
     } else if (policy.effectiveRuntime === 'native' && prevBackend === 'cage') {
       throw new Error(`Cannot follow up task ${taskId}: it ran in Claude Cage, which cannot be resumed in native Claude Code. Switch back to Cage or start a new native task instead.`);
@@ -362,13 +409,8 @@ export async function followUp({ from, taskId, prompt, allow_edits, model, effor
     timeout_minutes: timeout_minutes ?? prev.options.timeout_minutes,
     user_approval,
     resume_after_reset,
-    session_id: open.external_id,
-    // The conversation lives where it started: the app, the agy CLI, Cage, native Claude, or Codex.
-    ...(open.meta.backend || open.to_agent === 'antigravity' ? { backend: open.meta.backend || 'cli' } : {}),
-    ...(open.meta.as_claude ? { as: 'claude' } : {}),
-    ...(open.meta.cage ? { expected_cage: open.meta.cage } : {}),
+    ...sameConversation(open),
     ...(cage_origin ? { cage_origin } : {}),
-    parent_id: prev.id,
     ...(wt ? { worktree: wt } : {}), // a redo continues in the same worktree
     round,
     extra_rounds: extra,
@@ -432,6 +474,10 @@ export async function waitFor(taskId, seconds = 0) {
   return task;
 }
 
+const stopping = new Set();
+/** Resolves once every stop that `cancel` sent to the Antigravity app has arrived or failed. Wait for it before exiting. */
+export const stopsSent = () => Promise.all([...stopping]);
+
 export function cancel(taskId) {
   const task = hub().getTask(taskId);
   if (!task) throw new Error(`No task ${taskId}`);
@@ -441,7 +487,10 @@ export function cancel(taskId) {
   // does not fire a POSIX SIGTERM handler inside `_run-agy`.
   if (task.to_agent === 'antigravity' && task.meta?.backend === 'app' && task.external_id) {
     const app = findApp();
-    if (app) cancelInApp(app, task.external_id).catch(() => {});
+    if (app) {
+      const sent = cancelInApp(app, task.external_id).catch(() => {}).finally(() => stopping.delete(sent));
+      stopping.add(sent);
+    }
   }
   // Clean up any Cage active-run marker immediately on cancel.
   try { fs.rmSync(path.join(paths.cageActiveDir, `${taskId}.json`), { force: true }); } catch { /* ignore */ }
@@ -457,8 +506,17 @@ export function writeFinal(task, text) {
   try { fs.writeFileSync(path.join(jobDir(task.id), 'final.json'), JSON.stringify({ status: task.status, text: text ?? describe(task) })); } catch { /* await falls back to the database */ }
 }
 
-/** The command an agent runs in the background to be told when a task ends (no model calls while it waits). */
-export const awaitCommand = (task) => `"${nodeBin()}" --disable-warning=ExperimentalWarning "${CLI_PATH}" await ${task.id}`;
+/**
+ * The command an agent runs in the background to be told when a task ends (no model calls while it waits).
+ * On Windows the agent's shell may be PowerShell, cmd or Git Bash. A plain `node` works in all of them;
+ * a quoted program does not start in PowerShell without `&`, which Git Bash (Claude Code's shell) refuses.
+ */
+export function awaitCommand(task, { platform = process.platform, node = nodeBin(), onPath = which('node') } = {}) {
+  const rest = `--disable-warning=ExperimentalWarning "${CLI_PATH}" await ${task.id}`;
+  if (platform !== 'win32') return `"${node}" ${rest}`;
+  if (onPath && samePath(onPath, node)) return `node ${rest}`;
+  return `${task.from_agent === 'claude' ? '' : '& '}"${node}" ${rest}`;
+}
 
 /**
  * Block until the task ends, then print its details. A line on stderr now and then shows it is
@@ -539,6 +597,12 @@ function conversationUsage(task) {
   return { usage, rounds };
 }
 
+/** Whether this task's conversation already served an earlier request. */
+function isReused(task) {
+  for (let t = task, n = 0; t && n < 1000; t = t.parent_id ? hub().getTask(t.parent_id) : null, n += 1) if (t.meta.reuses) return true;
+  return false;
+}
+
 /** Human/agent-readable view of a task. */
 export function describe(task, { full = true } = {}) {
   if (!task) return 'No such task.';
@@ -580,10 +644,10 @@ export function describe(task, { full = true } = {}) {
     const q = describeClaudeQuota(null, scope);
     if (q) lines.push(`Claude limits${task.meta?.backend === 'cage' ? ' (Cage)' : ''}: ${q}`);
   }
-  if (task.parent_id) lines.push(`Follows up: ${task.parent_id}`);
+  if (task.parent_id) lines.push(task.meta.reuses ? `Conversation: goes on in the one of ${task.parent_id} (same project)` : `Follows up: ${task.parent_id}`);
   const round = roundOf(task);
   const limit = roundLimitOf(task);
-  lines.push(`Round: ${round} of ${limit} in this conversation${task.meta.more_rounds ? ` (the user allowed more after round ${task.meta.more_rounds.after_round})` : ''}`);
+  lines.push(`Round: ${round} of ${limit} ${isReused(task) ? 'for this request' : 'in this conversation'}${task.meta.more_rounds ? ` (the user allowed more after round ${task.meta.more_rounds.after_round})` : ''}`);
   lines.push(`Created: ${task.created_at}${task.finished_at ? `  Finished: ${task.finished_at}` : ''}`);
   if (!TERMINAL.has(task.status) && task.meta.steps) lines.push(`Progress: ${task.meta.steps} steps so far`);
   if (full && task.result) lines.push('', 'Result:', task.result);

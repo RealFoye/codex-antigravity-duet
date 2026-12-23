@@ -13,7 +13,8 @@ import { render, stripMdBlock, _markers } from './setup.js';
 
 // Servers the Codex desktop app wires up for itself; they only work inside Codex.
 const CODEX_INTERNAL = new Set(['computer-use', 'node_repl', 'cua_repl', 'codex_app', 'duet', 'cxag']); // cxag: this project's old name
-const APP_PATHS = ['/Applications/ChatGPT.app', '/Applications/Codex.app', '/.codex/plugins/', '/.codex/computer-use', '/.cache/codex-runtimes/'];
+const APP_PATHS = ['/Applications/ChatGPT.app', '/Applications/Codex.app', '/.codex/plugins/', '/.codex/computer-use', '/.cache/codex-runtimes/',
+  '/AppData/Local/Programs/Codex/', '/WindowsApps/OpenAI.'].map((p) => p.toLowerCase());
 
 const VAR_RE = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/;
 
@@ -40,8 +41,8 @@ const expandHome = (p) => (p && p.startsWith('~') ? path.join(home(), p.slice(1)
 /** Codex [mcp_servers.<name>] → Antigravity mcp_config entry. Returns {def} or {skip}. */
 export function codexToAntigravity(name, c) {
   if (CODEX_INTERNAL.has(name)) return { skip: 'used internally by the Codex app' };
-  const where = [c.command, c.cwd, ...(c.args || [])].filter(Boolean).join(' ').replace(/\\/g, '/');
-  if (APP_PATHS.some((p) => where.includes(p)) || /^\.\.?\//.test(c.command || '')) return { skip: 'points inside the Codex app' };
+  const where = [c.command, c.cwd, ...(c.args || [])].filter(Boolean).join(' ').replace(/\\/g, '/').toLowerCase();
+  if (APP_PATHS.some((p) => where.includes(p)) || /^\.\.?[\\/]/.test(c.command || '')) return { skip: 'points inside the Codex app' };
   const def = {};
   const variables = [];
   const needVar = (v, title) => { if (!variables.some((x) => x.name === v)) variables.push({ name: v, title: title || v, description: `Value of $${v} (was read from the environment by Codex).` }); };

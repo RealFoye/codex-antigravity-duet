@@ -71,12 +71,15 @@ if (args[0] === 'agent' && args[1] === 'call') {
       network_paused: Boolean(st.network_paused),
       network_error: st.network_error || null,
       projects: st.projects || [],
+      // What Cage 0.2.8 really returns: `projects` is a list of paths, and `project_groups` has no ID.
+      ...(st.project_groups ? { project_groups: st.project_groups, project_errors: st.project_errors || null } : {}),
     });
     process.exit(0);
   }
   if (op === 'settings.get') {
     emitJson({
-      projects: st.projects || [],
+      // The real settings.get does not list projects at all.
+      ...(st.project_groups ? {} : { projects: st.projects || [] }),
       host_tools: st.host_tools !== false,
       host_plugins_off: st.host_plugins_off || '',
     });

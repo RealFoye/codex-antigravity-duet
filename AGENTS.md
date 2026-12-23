@@ -18,6 +18,7 @@ finish with `node bin/duet.js verify`.
   - `src/claude.js`: running a task in Claude Code (native `claude -p` or isolated Cage). `src/agents.js`: which agents exist and which are set up.
   - `src/claude-policy.js`, `src/state.js`: user-level Claude runtime policy (`native` | `cage` | `off`), Antigravity Claude gating, and runtime isolation invariants.
   - `src/cage.js`, `src/cage-plugin.js`, `src/cage-mcp.js`: Claude Cage (0.2.8+) read-only pre-flight and immutable identity pinning, managed host plugin preview/install/remove, and the restricted project-scoped `cage-mcp` server.
+  - `src/cage-binding.js`: how a Cage project is recognized again (its ID, or the shared folder itself), used by both `src/cage.js` and `src/cage-mcp.js`.
   - `src/setup.js`, `src/codex-config.js`, `src/legacy.js`: install / uninstall, and moving over from cxag.
   - `src/check.js`: acceptance checks run in Codex's sandbox. `src/usage.js`: token usage and per-runtime/per-account limits.
   - `src/sync.js`: config sync. `src/status.js`: `duet status [--no-probe]`. `src/verify.js`: `duet verify`.

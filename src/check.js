@@ -2,9 +2,10 @@
 // finished, so "the agent says it is done" can be told apart from "it works". The command
 // runs in Codex's sandbox: it can write only inside the task's folder, and has no network.
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseCommand } from './readonly-cmd.js';
-import { codexBin, spawnCmd, spawnCmdSync, stopProcessTree } from './paths.js';
+import { codexBin, spawnCmd, spawnCmdSync, stopProcessTree, unwrapNpmCmdShim, which } from './paths.js';
 import { hub } from './hub.js';
 import { tail } from './runner.js';
 
@@ -44,6 +45,26 @@ export function parseCheck(cmd) {
   return words;
 }
 
+/**
+ * The argv that starts a check inside the sandbox. On Windows npm, npx, tsc, gradlew … are .cmd or
+ * .bat files, which Codex cannot start by itself: run the script behind an npm shim with node, and
+ * the others with cmd.exe. Throws if cmd.exe would read an argument as something else.
+ */
+export function checkArgv(argv, dir, { platform = process.platform, env = process.env, nodeExe = process.execPath } = {}) {
+  if (platform !== 'win32') return argv;
+  const [name, ...args] = argv;
+  const slashed = name.replace(/\\/g, '/');
+  const found = slashed.includes('/')
+    ? which(path.posix.basename(slashed), { platform, env: { ...env, PATH: path.resolve(dir, path.posix.dirname(slashed)) } })
+    : which(name, { platform, env });
+  if (!/\.(cmd|bat)$/i.test(found || '')) return argv;
+  const shim = unwrapNpmCmdShim(found, { nodeExe });
+  if (shim) return [shim.cmd, ...shim.prefixArgs, ...args];
+  const odd = [name, ...args].find((a, i) => /["%^&|<>()!\r\n\0]/.test(a) || (i === 0 && /\s/.test(a)));
+  if (odd !== undefined) throw new Error(`"${odd}" cannot be passed safely to ${path.basename(found)} on Windows; put the command in a script (such as one in package.json) and check that`);
+  return ['cmd.exe', '/d', '/v:off', '/s', '/c', slashed.replace(/\//g, '\\'), ...args];
+}
+
 let sandboxOk = null;
 /** Whether this Codex can run a command in its sandbox (`codex sandbox -P :workspace`). */
 function sandboxAvailable(dir) {
@@ -55,7 +76,7 @@ function sandboxAvailable(dir) {
 }
 
 const gitStatus = (dir) => {
-  const r = spawnSync('git', ['-C', dir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' });
+  const r = spawnSync('git', ['-C', dir, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8', windowsHide: true });
   return r.status === 0 ? r.stdout : null;
 };
 
@@ -67,6 +88,7 @@ export async function runCheck(command, dir) {
   const envLabel = `host/${process.platform}`;
   const argv = parseCheck(command);
   if (!fs.existsSync(dir)) return { command, ran: false, env: envLabel, note: `the folder ${dir} is gone` };
+  const toRun = checkArgv(argv, dir);
   if (!sandboxAvailable(dir)) {
     return { command, ran: false, env: envLabel, note: `not run: this Codex (${codexBin()}) cannot run commands in its sandbox (\`codex sandbox\`); update Codex` };
   }
@@ -77,7 +99,7 @@ export async function runCheck(command, dir) {
     // CI=1 keeps test runners from waiting for input; NODE_TEST_CONTEXT would make `node --test` skip its files.
     const env = { ...process.env, CI: '1' };
     delete env.NODE_TEST_CONTEXT;
-    const child = spawnCmd(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', ...argv], { cwd: dir, env });
+    const child = spawnCmd(codexBin(), ['sandbox', '-P', ':workspace', '-C', dir, '--', ...toRun], { cwd: dir, env });
     const add = (c) => { out = (out + c).slice(-20000); };
     child.stdout.setEncoding('utf8').on('data', add);
     child.stderr.setEncoding('utf8').on('data', add);

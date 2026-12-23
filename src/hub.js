@@ -68,12 +68,24 @@ export class Hub {
 
   // ---- tasks -------------------------------------------------------------
 
+  /** Throws (with `staleSession` set) if another open task is using the conversation `options.session_id`. */
   createTask({ from, to, title, prompt, cwd = null, options = {}, parentId = null, externalId = null }) {
     const id = 't_' + crypto.randomBytes(4).toString('hex');
     const t = now();
-    this.db.prepare(`INSERT INTO tasks (id, from_agent, to_agent, title, prompt, cwd, options, parent_id, external_id, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(id, from, to, title, prompt, cwd, JSON.stringify(options), parentId, externalId, t, t);
+    // Check and insert in one step: two processes must not start a turn in the same conversation.
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const busy = options.session_id ? this.db.prepare(`SELECT id FROM tasks WHERE to_agent = ? AND status IN ('queued', 'running')
+                     AND (external_id = ? OR json_extract(options, '$.session_id') = ?)`).get(to, options.session_id, options.session_id) : null;
+      if (busy) throw Object.assign(new Error(`Task ${busy.id} is still running in this conversation; wait for it first.`), { staleSession: true });
+      this.db.prepare(`INSERT INTO tasks (id, from_agent, to_agent, title, prompt, cwd, options, parent_id, external_id, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, from, to, title, prompt, cwd, JSON.stringify(options), parentId, externalId, t, t);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
     return this.getTask(id);
   }
 
@@ -130,6 +142,21 @@ export class Hub {
   setPref(key, value) {
     this.db.prepare('INSERT INTO prefs (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
       .run(key, JSON.stringify(value));
+  }
+
+  /** Read, change and store a preference in one step, so that two processes cannot overwrite each other. */
+  updatePref(key, change) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const before = this.getPref(key);
+      const after = change(before);
+      if (JSON.stringify(after) !== JSON.stringify(before)) this.setPref(key, after);
+      this.db.exec('COMMIT');
+      return after;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
   }
 
   // ---- messages ----------------------------------------------------------

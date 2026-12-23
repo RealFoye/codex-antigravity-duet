@@ -261,6 +261,11 @@ function describeRequest(step) {
   return kind ? `${kind}` : step.type?.replace('CORTEX_STEP_TYPE_', '').toLowerCase() || 'action';
 }
 
+/** Whether the app still has this conversation (the user may have deleted it). */
+export async function conversationExists(app, cascadeId) {
+  try { return ((await rpc(app, 'GetCascadeTrajectorySteps', { cascadeId }, { timeoutMs: 60000 })).steps || []).length > 0; } catch { return false; }
+}
+
 /** The text of the conversation's last answer among `steps`, and the last error if any. */
 export function outcomeOf(steps) {
   let response = '';

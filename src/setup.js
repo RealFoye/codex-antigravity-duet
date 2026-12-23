@@ -2,7 +2,7 @@
 // Everything here is regenerated from state.json, so re-running is always safe.
 import fs from 'node:fs';
 import path from 'node:path';
-import { paths, ensureDir, nodeBin, CLI_PATH, codexBin, which, spawnCmdSync, IS_WIN } from './paths.js';
+import { paths, ensureDir, nodeBin, CLI_PATH, codexBin, which, spawnCmdSync, IS_WIN, replacePath } from './paths.js';
 import { loadState, saveState } from './state.js';
 import { writeManagedServers } from './codex-config.js';
 import { spawnSync } from 'node:child_process';
@@ -59,10 +59,10 @@ const CLI_OF = { codex: 'the `codex` command-line tool (it may be outdated, and 
 
 function shownFor(peer, state) {
   if (peer === 'codex') {
-    return 'The task appears as its own thread in the Codex app, in the project of `cwd` (created if missing), so the user can open it there, watch it and continue it. Tell the user so when you hand something over.';
+    return 'The task appears as a thread in the Codex app, in the project of `cwd` (created if missing; later tasks there go on in the same thread), so the user can open it there, watch it and continue it. Tell the user so when you hand something over.';
   }
   if (peer === 'antigravity') {
-    return 'When the Antigravity app is running, the task appears as its own conversation in the app, in the project of `cwd` (created if missing). Tell the user so. (If the app is closed, it runs with the agy CLI and is not shown in the app.)';
+    return 'When the Antigravity app is running, the task appears as a conversation in the app, in the project of `cwd` (created if missing; later tasks there go on in the same conversation). Tell the user so. (If the app is closed, it runs with the agy CLI and is not shown in the app.)';
   }
   const policy = resolveClaudePolicy(state, { checkPref: false });
   if (policy.effectiveRuntime === 'cage') {
@@ -122,7 +122,7 @@ const codexRule = (peers, state) => { const r = ruleBody('codex', peers, state);
 function writeFileAtomic(file, content) {
   ensureDir(path.dirname(file));
   fs.writeFileSync(file + '.duet-tmp', content);
-  fs.renameSync(file + '.duet-tmp', file);
+  replacePath(file + '.duet-tmp', file);
 }
 
 function copyDir(src, dest) {
@@ -287,9 +287,9 @@ function renderAntigravity(state, log) {
     copied.push(sk.name);
   }
 
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   ensureDir(path.dirname(dir));
-  fs.renameSync(tmp, dir);
+  replacePath(tmp, dir);
   state.agPluginWritten = true;
   const parts = [state.bridge.antigravity && 'bridge MCP server', Object.keys(s.servers).length && `${Object.keys(s.servers).length} synced MCP server(s)`, copied.length && `${copied.length} skill(s)`, s.rules.length && `${s.rules.length} rule file(s)`].filter(Boolean);
   log(`Antigravity: wrote plugin ${dir} (${parts.join(', ')})`);

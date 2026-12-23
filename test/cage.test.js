@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Hub } from '../src/hub.js';
+import { reservedWord } from '../src/cage-plugin.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'bin', 'duet.js');
@@ -36,7 +37,8 @@ async function waitUntil(pred, timeoutMs = 8000, stepMs = 50) {
 }
 
 function makeSandbox(label) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), `duet-${label}-`));
+  // Cage reports physical paths, so the test projects need them too (macOS: /var is a link).
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `duet-${label}-`)));
   tmpRoots.push(home);
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'model = "x"\n');
@@ -101,6 +103,12 @@ const textOf = (r) => r.content.map((c) => c.text).join('\n');
 async function mcpClient(env, args) {
   const client = new Client({ name: 'test-client', version: '0' });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, ...args], env, stderr: 'pipe' }));
+  if (args[0] === 'cage-mcp') {
+    // Every call names its project, and every new task the model the user chose; a session here works in
+    // the folder the server was started for.
+    const call = client.callTool.bind(client);
+    client.callTool = (req, ...rest) => call({ ...req, arguments: { project: args[2], ...(req.name.startsWith('ask_') ? { model: 'default' } : {}), ...req.arguments } }, ...rest);
+  }
   return client;
 }
 
@@ -384,6 +392,9 @@ test('Gate 1 (zero misinvocation): Cage mode executes native Claude 0 times acro
   assert.match(ver.out, /OK    Claude Code: runtime: Cage/);
   assert.match(ver.out, /OK    Claude Code: Cage: reachable and ready/);
   assert.match(ver.out, /OK    Claude Code: Cage host plugin: starts and offers ask_codex/);
+  assert.equal(reservedWord({ name: 'ask', description: 'Works.\nVM only' }), 'vm');
+  assert.equal(reservedWord({ name: 'ask', inputSchema: { properties: { cwd: { description: 'in the Cage project' } } } }), 'cage');
+  assert.equal(reservedWord({ name: 'ask', description: 'package, guesthouse, vms' }), null);
 
   assert.equal(cli(env, 'sync').code, 0);
   assert.equal(cli(env, 'sync', '--apply').code, 0);
@@ -505,7 +516,7 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     assert.match(d5, /claude → codex — DONE/);
     assert.match(d5, /PROMPT<<MARK_5_CAGE_TO_CX>>/);
     assert.match(d5, /shiftnote=1\b/);
-    assert.match(d5, /Folder: src \(bound Cage project\)/);
+    assert.match(d5, /Folder: src \(in this project\)/);
     const d5f = textOf(await cageCl.callTool({ name: 'task_followup', arguments: { task_id: id5, prompt: 'MARK_5_FOLLOWUP', control_token: tok5, wait_seconds: 20 } }));
     assert.match(d5f, /resume=fake-thread-1/);
     assert.match(d5f, /PROMPT<<MARK_5_FOLLOWUP>>/);
@@ -531,7 +542,7 @@ test('Gate 2 (6-way communication in Cage mode): all 6 directions, follow-up, wa
     assert.match(d6f, /PROMPT<<MARK_6_FOLLOWUP>>/);
 
     const ps = textOf(await cageCl.callTool({ name: 'project_status', arguments: {} }));
-    assert.match(ps, /Cage project: alpha/);
+    assert.match(ps, /^Project: alpha/);
     assert.match(ps, /Host Codex: available/);
     assert.match(ps, /Host Antigravity: CLI available \(non-Claude models only\)/);
 
@@ -721,6 +732,14 @@ test('Gate 3c: cage-mcp enforces allowlist, path boundaries, task ownership, rea
     // Verify strict tool allowlist.
     const tools = (await client.listTools()).tools.map((t) => t.name).sort();
     assert.deepEqual(tools, ['ask_antigravity', 'ask_codex', 'project_status', 'task_cancel', 'task_followup', 'task_list', 'task_wait']);
+
+    // Cage 0.2.8 leaves out a whole plugin if a tool names Cage or where it runs (its CheckWording).
+    for (const t of (await client.listTools()).tools) {
+      const shown = [t.name, t.title, t.description, t.annotations?.title, JSON.stringify(t.inputSchema), JSON.stringify(t.outputSchema)].join(' ').toLowerCase();
+      const words = shown.split(/[^a-z0-9\u0080-\uffff]+/);
+      const refused = ['cage', 'guest', 'vm'].find((w) => words.includes(w)) || ['virtual machine', '虚拟机', '客机'].find((w) => shown.includes(w));
+      assert.equal(refused, undefined, `Cage would refuse the plugin: ${t.name} mentions "${refused}"`);
+    }
 
     // Path escapes rejected: absolute path, `..`, symlink outside project.
     const symOut = path.join(sb.proj, 'bad-sym');
